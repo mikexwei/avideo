@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>{% block title %}片库{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='library.css') }}">
+  <script src="{{ url_for('static', filename='library.js') }}" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到内容</a>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="{{ url_for('home') }}"><span class="mark" aria-hidden="true"></span>片库</a>
+      <nav aria-label="主导航">
+        {% for endpoint, label in [('home', '首页'), ('movies', '电影'), ('series', '剧集')] %}
+        <a href="{{ url_for(endpoint) }}" {% if request.endpoint == endpoint %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <form class="search" action="{{ url_for('search') }}" role="search">
+        <input name="q" type="search" aria-label="搜索作品或演员" placeholder="搜索电影、剧集、演员" value="{{ query|default('') }}" required>
+        <button type="submit">搜索</button>
+      </form>
+    </div>
+  </header>
+  <main id="main" class="shell">{% block content %}{% endblock %}</main>
+  <footer class="shell footer"><a href="{{ url_for('about') }}">关于片库</a></footer>
+</body>
+</html>

@@ -1,0 +1,66 @@
+{% extends 'base.html' %}
+{% block title %}{{ heading ~ ' · ' if heading else '' }}片库{% endblock %}
+{% macro cards(works) %}
+<div class="cards">
+  {% for work in works %}
+  <a class="card" href="{{ url_for('title', work_id=work.id) }}">
+    <div class="art art-{{ loop.index0 % 6 }}">
+      <span aria-hidden="true">{{ work.name }}</span>
+      {% if art_url(work) %}<img src="{{ art_url(work) }}" alt="" loading="lazy">{% endif %}
+    </div>
+    <strong>{{ work.name }}</strong>
+    <span class="minor">
+      {% if work.kind == 'series' %}{{ work.seasons|reject('equalto', 0)|list|length }} 季{% else %}{{ work.metadata.year or work.year or '电影' }}{% endif %}
+      {% if work.collection %} · {{ work.collection }}{% endif %}
+    </span>
+  </a>
+  {% endfor %}
+</div>
+{% endmacro %}
+{% block content %}
+{% for path in offline|default([]) %}<p class="notice" role="status">当前无法读取 {{ path }}</p>{% endfor %}
+{% if home %}
+<section class="hero">
+  <div>
+    <h1>片库</h1>
+    <p>硬盘上的电影与剧集</p>
+    <div class="actions">
+      <a class="button primary" href="{{ url_for('movies') }}">浏览电影 <span>{{ movie_count }}</span></a>
+      <a class="button" href="{{ url_for('series') }}">浏览剧集 <span>{{ series|length }}</span></a>
+    </div>
+  </div>
+  <div class="hero-art" aria-hidden="true">
+    {% for work in (movies[:3] if movies else series[:3]) %}
+    <div class="art art-{{ loop.index0 }}"><span>{{ work.name }}</span>{% if art_url(work) %}<img src="{{ art_url(work) }}" alt="">{% endif %}</div>
+    {% endfor %}
+  </div>
+</section>
+<section id="resume" hidden>
+  <div class="section-heading"><h2>继续观看</h2></div>
+  <div class="resume-grid" id="resume-list"></div>
+  <script type="application/json" id="resume-data">{{ resume|tojson }}</script>
+</section>
+{% for label, works, endpoint in [('电影', movies, 'movies'), ('剧集', series, 'series')] if works %}
+<section>
+  <div class="section-heading"><h2>{{ label }}</h2><a href="{{ url_for(endpoint) }}">查看全部 →</a></div>
+  {{ cards(works) }}
+</section>
+{% endfor %}
+{% else %}
+<div class="page-heading">
+  {% if actor_filter %}<p class="minor">出演作品</p>{% endif %}
+  <h1>{{ heading }}</h1>
+  {% if results %}<p class="minor">{{ results|length }} 部作品</p>{% endif %}
+</div>
+{% if collections %}
+<nav class="chips" aria-label="电影合集">
+  <a href="{{ url_for('movies') }}" {% if not collection %}aria-current="page"{% endif %}>全部电影</a>
+  {% for name in collections %}
+  <a href="{{ url_for('movies', collection=name) }}" {% if collection == name %}aria-current="page"{% endif %}>{{ name }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+{% if results %}{{ cards(results) }}
+{% elif request.endpoint in ('search', 'movies', 'series') %}<p class="notice">没有符合条件的作品。</p>{% endif %}
+{% endif %}
+{% endblock %}

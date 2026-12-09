@@ -1,0 +1,112 @@
+{% extends 'base.html' %}
+{% block title %}{{ work.name }} · 片库{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('title', work_id=work.id) if source else url_for('movies' if work.kind == 'movie' else 'series') }}">
+  ← {{ '返回作品' if source else ('电影' if work.kind == 'movie' else '剧集') }}
+</a>
+<div class="detail-layout">
+  <article>
+    <header class="detail-heading">
+      <h1>{{ work.name }}</h1>
+      {% set original = work.metadata.original or work.original %}
+      {% if original and original != work.name %}<div class="original">{{ original }}</div>{% endif %}
+      <div class="facts">
+        {% if work.metadata.year or work.year %}<span>{{ work.metadata.year or work.year }}</span>{% endif %}
+        {% if work.collection %}<a href="{{ url_for('movies', collection=work.collection) }}">{{ work.collection }}</a>{% endif %}
+        {% if work.metadata.genres %}<span>{{ work.metadata.genres|join(' / ') }}</span>{% endif %}
+        {% if work.metadata.imdb or work.imdb %}<a href="https://www.imdb.com/title/{{ work.metadata.imdb or work.imdb }}/" target="_blank" rel="noopener">IMDb ↗</a>{% endif %}
+      </div>
+    </header>
+    {% if source %}
+      <h2 class="episode-heading">{{ extra_title or episode_label(work, key) }}</h2>
+      <video id="player" controls playsinline preload="metadata" src="{{ media_url }}"
+             data-asset="{{ asset }}" data-embedded="{{ url_for('embedded_tracks', kind=work.kind, name=source.path) }}"
+             {% if not extra_title %}data-work="{{ work.id }}" data-episode="{{ key[0] }}-{{ key[1] }}" data-source="{{ source_index }}"{% endif %}
+             aria-label="{{ work.name }} {{ extra_title or episode_label(work, key) }}"></video>
+      <p class="notice" id="play-error" role="status" hidden>浏览器无法播放此片源，可以用 IINA 或复制播放链接。</p>
+      <div class="actions playback-actions">
+        <a class="button" id="iina" data-media="{{ media_url }}" href="{{ media_url }}">用 IINA 打开</a>
+        <a class="button" href="{{ media_url }}" target="_blank" rel="noopener">打开直链</a>
+        <button type="button" data-copy="{{ media_url }}">复制链接</button>
+        {% if not extra_title and work.kind == 'series' %}
+          {% if previous %}<a class="button" href="{{ playback_url(work, previous) }}">← 上一集</a>{% endif %}
+          {% if following %}<a class="button" href="{{ playback_url(work, following) }}">下一集 →</a>{% endif %}
+        {% endif %}
+      </div>
+      <div class="track-actions">
+        <label for="subtitle">字幕</label>
+        <select id="subtitle">
+          <option value="">关闭字幕</option>
+          {% for track in source.subtitles %}
+          <option value="{{ url_for('subtitle', kind=work.kind, name=track) }}">{{ track.stem }}</option>
+          {% endfor %}
+        </select>
+        <button type="button" id="load-embedded">读取内嵌字幕</button>
+      </div>
+      <p id="subtitle-status" class="minor" role="status" hidden></p>
+      {% if source.subtitles %}
+      <details class="file-list">
+        <summary>下载外挂字幕</summary>
+        {% for track in source.subtitles %}<a href="{{ url_for('subtitle', kind=work.kind, name=track, download=1) }}">{{ track.name }}</a>{% endfor %}
+      </details>
+      {% endif %}
+      {% if sources|length > 1 %}
+      <details class="file-list" open>
+        <summary>切换片源</summary>
+        {% for option in sources %}
+        <a href="{{ playback_url(work, key, loop.index0) }}" {% if loop.index0 == source_index %}aria-current="page"{% endif %}>{{ option.path.name }}</a>
+        {% endfor %}
+      </details>
+      {% endif %}
+    {% else %}
+      <div class="actions">
+        <a class="button primary" href="{{ playback_url(work, key) }}">▶ {{ '播放电影' if work.kind == 'movie' else ('播放 ' ~ episode_label(work, key)) }}</a>
+        <a class="button" id="work-resume" data-work="{{ work.id }}" hidden>继续观看</a>
+      </div>
+    {% endif %}
+    {% if work.metadata.overview %}<p class="overview">{{ work.metadata.overview }}</p>{% endif %}
+    {% if work.metadata.cast %}
+    <section class="cast">
+      <h2>演员</h2>
+      <div class="chips">
+        {% for person in work.metadata.cast %}
+        <a href="{{ url_for('actor', person_id=person.id) }}">{{ person.name }}{% if person.role %}<small>{{ person.role }}</small>{% endif %}</a>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+    {% if work.extras %}
+    <details class="file-list">
+      <summary>花絮（{{ work.extras|length }}）</summary>
+      {% for item in work.extras %}<a href="{{ url_for('extra', work_id=work.id, index=loop.index0) }}">{{ item.path.stem }}</a>{% endfor %}
+    </details>
+    {% endif %}
+  </article>
+  <aside class="detail-side">
+    {% if not source and art_url(work) %}
+    <div class="art"><img src="{{ art_url(work) }}" alt="{{ work.name }} 海报" width="300" height="450"></div>
+    {% endif %}
+    {% if work.kind == 'series' %}
+    <section class="episode-panel">
+      <h2>选集</h2>
+      <nav class="chips" aria-label="选季">
+        {% for season in work.seasons %}
+        <a href="{{ url_for('title', work_id=work.id, season=season) }}" {% if key[0] == season %}aria-current="page"{% endif %}>{{ '特别篇' if season == 0 else '第 ' ~ season ~ ' 季' }}</a>
+        {% endfor %}
+      </nav>
+      <div class="episode-grid">
+        {% for episode, variants in work.episodes.items() if episode[0] == key[0] %}
+        <a href="{{ playback_url(work, episode) }}" {% if source and episode == key %}aria-current="page"{% endif %}
+           title="{{ episode_label(work, episode) }}">{{ episode[1] if episode[0] else episode_label(work, episode) }}</a>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+  </aside>
+</div>
+{% if not source %}
+<script type="application/json" id="work-episodes">
+{ {% for episode, variants in work.episodes.items() %}{{ ('%d-%d'|format(episode[0], episode[1]))|tojson }}: [{% for variant in variants %}{{ playback_url(work, episode, loop.index0)|tojson }}{{ ',' if not loop.last }}{% endfor %}]{{ ',' if not loop.last }}{% endfor %} }
+</script>
+{% endif %}
+{% endblock %}

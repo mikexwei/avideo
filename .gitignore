@@ -22,3 +22,6 @@ data/subtitle_cache/
 # Logs and generated reports
 *.log
 data/logs/
+
+# Independent film library runtime
+/data/film_library/

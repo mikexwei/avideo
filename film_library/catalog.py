@@ -1,0 +1,204 @@
+"""Build a read-only catalogue from the two media directories."""
+import hashlib
+import os
+import re
+import unicodedata
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+VIDEO = {
+    '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo', '.mov': 'video/quicktime', '.rmvb': 'application/vnd.rn-realmedia-vbr',
+    '.ts': 'video/mp2t', '.m2ts': 'video/mp2t', '.webm': 'video/webm',
+    '.mp41': 'video/mp4', '.mkv1': 'video/x-matroska', '.mkv2': 'video/x-matroska',
+}
+SUBTITLE = {'.srt', '.ass', '.ssa', '.vtt'}
+IMAGE = {'.jpg', '.jpeg', '.png', '.webp'}
+EPISODE = re.compile(r'(?<![a-z])s(\d{1,2})[ ._-]*e(\d{1,3})(?!\d)', re.I)
+YEAR = re.compile(r'(?<!\d)(19\d{2}|20\d{2})(?!\d)')
+RELEASE = re.compile(r'\b(?:2160p|1080[pi]|720p|480p|4k|bdrip|bluray|web[ .-]?dl|hdtv|remux)\b', re.I)
+BRACKETS = re.compile(r'\[([^\]]+)\]|【([^】]+)】')
+IMDB = re.compile(r'\btt\d{7,}\b', re.I)
+
+
+def identifier(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:20]
+
+
+def normalized(value):
+    return ''.join(c for c in unicodedata.normalize('NFKC', value).casefold() if c.isalnum())
+
+
+@dataclass
+class Source:
+    path: Path
+    subtitles: list[Path]
+
+
+@dataclass
+class Work:
+    id: str
+    kind: str
+    title: str
+    original: str = ''
+    year: str = ''
+    imdb: str = ''
+    collection: str = ''
+    poster: Path | None = None
+    episodes: dict = field(default_factory=dict)
+    extras: list[Source] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+
+    @property
+    def name(self):
+        return self.metadata.get('title') or self.title
+
+    @property
+    def seasons(self):
+        return sorted({season for season, _ in self.episodes}, key=lambda season: (season == 0, season))
+
+    @property
+    def first(self):
+        return min(self.episodes, key=lambda key: (key[0] == 0, key[0], key[1]))
+
+
+def files(root):
+    for directory, folders, names in os.walk(root):
+        parent = Path(directory)
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and not (parent / name).is_symlink())
+        for name in sorted(names):
+            path = parent / name
+            if not name.startswith('.') and path.suffix.lower() in VIDEO.keys() | SUBTITLE | IMAGE and not path.is_symlink():
+                yield path.relative_to(root)
+
+
+def movie_name(value):
+    bracket = BRACKETS.search(value)
+    latin = RELEASE.split(value[bracket.end():] if bracket else value, maxsplit=1)[0]
+    latin = re.sub(r'^\s*\d{4}\.\d{2}\.\d{2}[. _-]*', '', IMDB.sub('', latin))
+    year = list(YEAR.finditer(latin))
+    if year:
+        latin = latin[:year[-1].start()]
+    latin = re.sub(r'^\s*(?:\d{1,2}[. _-]+|完整版[. _-]*)', '', latin)
+    title = next((group for group in bracket.groups() if group), '') if bracket else ''
+    mixed = re.match(r'^([\u3400-\u9fff]+)[._ ]+([a-z].*)', latin, re.I)
+    if not title and mixed:
+        title, latin = mixed.groups()
+    latin = re.sub(r'[._]+', ' ', latin).strip(' -')
+    return title or latin or value, latin if title else '', year[-1][0] if year else ''
+
+
+def poster(images, video, folder):
+    matches = {normalized(video.stem), normalized(folder.name)} if video else set()
+    local = [image for image in images if image.parent == folder]
+    named = next((image for image in local if normalized(image.stem) in matches | {'poster', 'cover', 'folder'}
+                  or image.stem.lower().endswith(('-poster', '.poster'))), None)
+    if named or not video:
+        return named
+    candidates = [image for image in local if not re.search(r'截图|screenshot|sample|thumb|fanart|backdrop',
+                                                           image.stem, re.I)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def movie_sources(root):
+    groups = defaultdict(list)
+    for path in files(root):
+        groups[path.parts[0]].append(path)
+    for top, paths in groups.items():
+        collection = top.strip('()') if top.startswith('(') or top == '周星驰' else ''
+        videos = [p for p in paths if p.suffix.lower() in VIDEO]
+        images = [p for p in paths if p.suffix.lower() in IMAGE]
+        subs = [p for p in paths if p.suffix.lower() in SUBTITLE]
+
+        def is_extra(path):
+            return any(re.search(r'extras?|featurettes?|samples?|花絮', part, re.I)
+                       for part in path.parts[1:-1])
+
+        mains = [p for p in videos if not is_extra(p)]
+        works = {}
+        for path in mains:
+            folder_mains = [p for p in mains if p.parent == path.parent]
+            use_folder = len(folder_mains) == 1 and path.parent.name not in ('周星驰', '') and not path.parent.name.startswith('(')
+            name = path.parent.name if use_folder else path.stem
+            title, original, year = movie_name(name)
+            if use_folder and not year:
+                _, _, year = movie_name(path.stem)
+            match = IMDB.search(f'{name} {path.stem}')
+            key = (path.parent, normalized(title), year)
+            if key not in works:
+                artwork = poster(images, path, path.parent) if len(folder_mains) == 1 else None
+                works[key] = Work(identifier(f'movie/{path.parent}/{key[1] or path.stem}/{year}'),
+                                  'movie', title, original, year, match[0].lower() if match else '',
+                                  collection, artwork, {(1, 1): []})
+            tracks = [s for s in subs if s.parent == path.parent and
+                      (len(folder_mains) == 1 or normalized(s.stem).startswith(normalized(path.stem)))]
+            works[key].episodes[(1, 1)].append(Source(path, tracks))
+        if len(works) == 1:
+            work = next(iter(works.values()))
+            work.extras = [Source(p, []) for p in videos if is_extra(p)
+                           and not any('sample' in part.casefold() for part in p.parts[1:-1])]
+        yield from works.values()
+
+
+def episode_number(path):
+    match = EPISODE.search(path.stem)
+    if match:
+        return tuple(map(int, match.groups()))
+    if path.stem.isdecimal():
+        return (1, int(path.stem))
+    return None
+
+
+def subtitle_number(path):
+    number = episode_number(path)
+    if number or path.parts[0] != '权力的游戏':
+        return number
+    season = re.fullmatch(r'Season\.(\d{2})', path.parts[1], re.I) if len(path.parts) > 2 else None
+    episode = re.match(r'Ep\.\s*(\d+)', path.stem, re.I)
+    if season and episode and 1 <= int(season[1]) <= 6:
+        return (int(season[1]), int(episode[1]) - 10 * (int(season[1]) - 1))
+    return None
+
+
+def series_sources(root):
+    groups = defaultdict(list)
+    for path in files(root):
+        if len(path.parts) > 1:
+            groups[path.parts[0]].append(path)
+    for folder, paths in groups.items():
+        known, specials, tracks = defaultdict(list), [], defaultdict(list)
+        images = [p for p in paths if p.suffix.lower() in IMAGE]
+        for path in paths:
+            if path.suffix.lower() in VIDEO:
+                number = episode_number(path)
+                if number:
+                    known[number].append(path)
+                else:
+                    specials.append(path)
+            elif path.suffix.lower() in SUBTITLE:
+                tracks[subtitle_number(path)].append(path)
+        title = re.sub(r'\s*(?:\([^)]*\)|（[^）]*）|\d{3,4}[pP])$', '', folder)
+        original = {'老友记': 'Friends', '行星地球I': 'Planet Earth',
+                    '行星地球II': 'Planet Earth II'}.get(title, '')
+        suffix = re.search(r'[（(]([^）)]+)[）)]$', folder)
+        if suffix:
+            original = suffix[1]
+        artwork = poster(images, None, Path(folder))
+        work = Work(identifier(f'series/{folder}'), 'series', title, original, poster=artwork)
+        groups_by_episode = dict(known)
+        groups_by_episode.update({(0, index): [path] for index, path in enumerate(specials, 1)})
+        for key, sources in sorted(groups_by_episode.items()):
+            work.episodes[key] = []
+            for path in sources:
+                same_name = [s for s in tracks[None] if s.parent == path.parent
+                             and normalized(s.stem).startswith(normalized(path.stem))]
+                matching = tracks[key] + same_name
+                matching.sort(key=lambda s: (s.parent != path.parent, not s.stem.startswith(path.stem), s))
+                work.episodes[key].append(Source(path, matching))
+        if work.episodes:
+            yield work
+
+
+def scan(roots):
+    return {work.id: work for work in (*movie_sources(roots['movie']), *series_sources(roots['series']))}
