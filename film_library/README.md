@@ -1,6 +1,6 @@
 # 片库
 
-片库是一个独立的 Flask 站点，在本机的 `127.0.0.1:8001` 提供电影和剧集的浏览、搜索和播放。它在打开目录页面时只读扫描 `/Volumes/8TB/categorized` 和 `/Volumes/8TB/Series`。新增或移走片源后刷新页面即可。运行数据保存在 `data/film_library/`，包含独立的 SQLite 元数据和字幕缓存。
+片库是一个独立的 Flask 站点，通过 `8001` 端口提供电影和剧集的浏览、搜索和播放。它在打开目录页面时只读扫描 `/Volumes/8TB/categorized` 和 `/Volumes/8TB/Series`。新增或移走片源后刷新页面即可。运行数据保存在 `data/film_library/`，包含独立的 SQLite 元数据和字幕缓存。
 
 ## 启停
 
@@ -12,7 +12,7 @@
 ./film_library_server.sh --restart
 ```
 
-打开 [片库](http://127.0.0.1:8001/)。直接使用 Flask 时，可用 `FILM_LIBRARY_MEDIA` 和 `FILM_LIBRARY_DATA` 指定媒体盘根目录与运行数据目录。
+在本机打开 [片库](http://127.0.0.1:8001/)。启动脚本与 avideo 一样监听 `0.0.0.0`，同一局域网的设备可通过 `http://<Mac 的局域网 IP>:8001/` 打开。直接使用 Flask 时，可用 `FILM_LIBRARY_MEDIA` 和 `FILM_LIBRARY_DATA` 指定媒体盘根目录与运行数据目录。
 
 电影和剧集共用播放器。浏览器能解码的片源可直接播放和拖动进度，网页播放进度保存在当前浏览器。其他格式可以在 macOS 用 IINA 播放，也可以复制流地址到外部播放器。浏览器字幕用 FFmpeg 和 FFprobe 将文本轨转换为 WebVTT。ASS 的样式和图像字幕可用外部播放器查看。外挂字幕可以从播放页下载后在 IINA 中打开。
 

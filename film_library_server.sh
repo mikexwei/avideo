@@ -4,6 +4,7 @@ set -eu
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 ADDRESS="127.0.0.1"
+BIND_ADDRESS="0.0.0.0"
 PORT=8001
 DATA_DIR="${FILM_LIBRARY_DATA:-$ROOT/data/film_library}"
 
@@ -31,7 +32,7 @@ start() {
     [ "$code" -ne 2 ] || return 1
     mkdir -p "$DATA_DIR"
     screen -dmS film-library /bin/sh -c 'exec "$1" -m flask --app film_library.app run --host "$2" --port "$3" >> "$4" 2>&1' \
-        film-library "$ROOT/.venv/bin/python" "$ADDRESS" "$PORT" "$DATA_DIR/server.log"
+        film-library "$ROOT/.venv/bin/python" "$BIND_ADDRESS" "$PORT" "$DATA_DIR/server.log"
     for _ in {1..15}; do
         if pid="$(server_pid)" && curl -fsS --max-time 2 "http://${ADDRESS}:${PORT}/about" >/dev/null; then
             echo "片库已启动 http://${ADDRESS}:${PORT} (PID ${pid})"
