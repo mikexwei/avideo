@@ -12,7 +12,7 @@
     <strong>{{ work.name }}</strong>
     <span class="minor">
       {% if work.kind == 'series' %}{{ work.seasons|reject('equalto', 0)|list|length }} 季{% else %}{{ work.metadata.year or work.year or '电影' }}{% endif %}
-      {% if work.collection %} · {{ work.collection }}{% endif %}
+      {% if work.collection_name %} · {{ work.collection_name }}{% endif %}
     </span>
   </a>
   {% endfor %}
@@ -55,8 +55,8 @@
 {% if collections %}
 <nav class="chips" aria-label="电影合集">
   <a href="{{ url_for('movies') }}" {% if not collection %}aria-current="page"{% endif %}>全部电影</a>
-  {% for name in collections %}
-  <a href="{{ url_for('movies', collection=name) }}" {% if collection == name %}aria-current="page"{% endif %}>{{ name }}</a>
+  {% for key, name in collections %}
+  <a href="{{ url_for('movies', collection=key) }}" {% if collection == key %}aria-current="page"{% endif %}>{{ name }}</a>
   {% endfor %}
 </nav>
 {% endif %}
@@ -64,8 +64,8 @@
 <section>
   <div class="section-heading"><h2>电影合集</h2></div>
   <div class="cards">
-  {% for name, titles, cover in groups %}
-    <a class="card" href="{{ url_for('movies', collection=name) }}">
+  {% for key, name, titles, cover in groups %}
+    <a class="card" href="{{ url_for('movies', collection=key) }}">
       <div class="art art-{{ loop.index0 % 6 }}">
         <span aria-hidden="true">{{ name }}</span>
         {% if art_url(cover) %}<img src="{{ art_url(cover) }}" alt="" loading="lazy">{% endif %}

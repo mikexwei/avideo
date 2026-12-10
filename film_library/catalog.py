@@ -55,6 +55,17 @@ class Work:
         return self.metadata.get('title') or self.title
 
     @property
+    def collection_name(self):
+        if self.metadata.get('collection_id'):
+            return self.metadata.get('collection') or self.collection
+        return self.collection or self.metadata.get('collection', '')
+
+    @property
+    def collection_key(self):
+        tmdb_id = self.metadata.get('collection_id')
+        return f'tmdb-{tmdb_id}' if tmdb_id else self.collection_name
+
+    @property
     def skip_scrape(self):
         return self.kind == 'movie' and self.title.strip().isdecimal() and not self.original
 

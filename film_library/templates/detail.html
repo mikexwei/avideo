@@ -13,7 +13,7 @@
       {% if original and original != work.name %}<div class="original">{{ original }}</div>{% endif %}
       <div class="facts">
         {% if work.metadata.year or work.year %}<span>{{ work.metadata.year or work.year }}</span>{% endif %}
-        {% if work.collection %}<a href="{{ url_for('movies', collection=work.collection) }}">{{ work.collection }}</a>{% endif %}
+        {% if work.collection_name %}<a href="{{ url_for('movies', collection=work.collection_key) }}">{{ work.collection_name }}</a>{% endif %}
         {% if work.metadata.genres %}<span>{{ work.metadata.genres|join(' / ') }}</span>{% endif %}
         {% if work.metadata.imdb or work.imdb %}<a href="https://www.imdb.com/title/{{ work.metadata.imdb or work.imdb }}/" target="_blank" rel="noopener">IMDb ↗</a>{% endif %}
         {% if local_admin() and not source %}<a href="{{ url_for('manage', work_id=work.id) }}">管理作品</a>{% endif %}

@@ -39,9 +39,7 @@ def enrich(works):
     with database() as db:
         for work_id, details in db.execute('SELECT work_id, details FROM metadata'):
             if work_id in works and not works[work_id].skip_scrape:
-                work = works[work_id]
-                work.metadata = json.loads(details)
-                work.collection = work.collection or work.metadata.get('collection', '')
+                works[work_id].metadata = json.loads(details)
 
 
 def read_token():
@@ -82,6 +80,11 @@ def match(session, work):
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
+def collection_fields(info):
+    collection = info.get('belongs_to_collection') or {}
+    return {'collection_id': collection.get('id'), 'collection': collection.get('name') or ''}
+
+
 def fetch(session, work, tmdb_id):
     kind = 'movie' if work.kind == 'movie' else 'tv'
     credits = 'credits' if kind == 'movie' else 'aggregate_credits'
@@ -112,7 +115,7 @@ def fetch(session, work, tmdb_id):
         'tmdb_id': tmdb_id, 'title': info.get(title_key), 'original': info.get(f'original_{title_key}'),
         'year': (info.get(date_key) or '')[:4], 'overview': info.get('overview'),
         'genres': [g['name'] for g in info.get('genres', [])], 'cast': cast,
-        'collection': (info.get('belongs_to_collection') or {}).get('name', ''),
+        **collection_fields(info),
         'imdb': info.get('external_ids', {}).get('imdb_id') or work.imdb,
         'poster': poster is not None,
     }, poster
@@ -139,15 +142,49 @@ def sync_work(session, work, tmdb_id=None):
     return status, message, code
 
 
+def backfill_collections(session, works):
+    by_id = {}
+    checked = grouped = failed = 0
+    for work in works.values():
+        tmdb_id = work.metadata.get('tmdb_id')
+        if work.kind != 'movie' or not tmdb_id or 'collection_id' in work.metadata:
+            continue
+        try:
+            if tmdb_id not in by_id:
+                info = api(session, f'movie/{tmdb_id}', language='zh-CN')
+                by_id[tmdb_id] = collection_fields(info)
+        except requests.RequestException as exc:
+            code = exc.response.status_code if exc.response is not None else None
+            print(f'{work.title}  合集查询失败（{f"HTTP {code}" if code else "连接失败"}）', flush=True)
+            failed += 1
+            if code is None or code in (401, 403, 429):
+                break
+            continue
+        fields = by_id[tmdb_id]
+        with database() as db:
+            result = db.execute('''UPDATE metadata SET details=json_set(details, '$.collection_id', ?, '$.collection', ?)
+                                   WHERE work_id=? AND json_extract(details, '$.tmdb_id')=?
+                                   AND json_type(details, '$.collection_id') IS NULL''',
+                                (fields['collection_id'], fields['collection'], work.id, tmdb_id))
+            checked += result.rowcount
+            grouped += result.rowcount if fields['collection_id'] else 0
+    print(f'已核对 {checked} 部电影，{grouped} 部有 TMDB 合集，失败 {failed} 部。')
+    return int(bool(failed))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--list', action='store_true', help='列出本地作品与编号')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--list', action='store_true', help='列出本地作品与编号')
     parser.add_argument('--work', help='仅同步指定的本地作品编号')
     parser.add_argument('--tmdb-id', type=int, help='指定该作品的 TMDB 编号')
-    parser.add_argument('--refresh', action='store_true', help='重新下载已匹配作品的资料')
+    mode.add_argument('--refresh', action='store_true', help='重新下载已匹配作品的资料')
+    mode.add_argument('--collections', action='store_true', help='补齐旧缓存缺少的 TMDB 合集信息')
     args = parser.parse_args()
     if args.tmdb_id is not None and (not args.work or args.tmdb_id < 1):
         parser.error('--tmdb-id 需要搭配 --work，并且必须为正整数')
+    if args.collections and args.tmdb_id is not None:
+        parser.error('--collections 使用已匹配的 TMDB 编号')
     token = '' if args.list else read_token()
     if not args.list and not token:
         parser.error('请设置 FILM_LIBRARY_TMDB_TOKEN 或将令牌保存到 ~/.ssh/tmdb.api.key')
@@ -162,6 +199,8 @@ def main():
     counts = dict(updated=0, ignored=0, pending=0, failed=0, cached=0)
     with requests.Session() as session:
         session.headers['Authorization'] = f'Bearer {token}'
+        if args.collections:
+            return backfill_collections(session, works)
         for work in works.values():
             label = f'{work.id}  {work.title}'
             if args.list:

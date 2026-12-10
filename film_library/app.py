@@ -5,6 +5,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+from collections import defaultdict
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
@@ -217,7 +218,6 @@ def browse(kind=None):
     works = sorted(catalogue().values(), key=lambda work: (normalized(work.name), work.id))
     movies = [w for w in works if w.kind == 'movie']
     series = [w for w in works if w.kind == 'series']
-    collections = sorted({work.collection for work in movies if work.collection})
     offline = [str(root) for root in ROOTS.values() if not root.is_dir()]
     if request.path == '/':
         # Start with local artwork when available, then preserve catalogue order.
@@ -225,25 +225,38 @@ def browse(kind=None):
         return render_template('browse.html', home=True, movies=featured, series=series,
                                resume=recent_playback(catalogue(), limit=6), offline=offline, movie_count=len(movies))
     results = movies if kind == 'movie' else series if kind == 'series' else works
+    by_collection = defaultdict(list)
+    local_collections = defaultdict(set)
+    for work in movies:
+        if work.collection_key:
+            by_collection[work.collection_key].append(work)
+        if work.collection:
+            local_collections[work.collection].add(work.collection_key)
+    labels = {key: titles[0].collection_name for key, titles in by_collection.items()}
+    for name, keys in local_collections.items():
+        if len(keys) > 1:
+            labels.setdefault(name, name)
+    collections = sorted(labels.items(), key=lambda item: (normalized(item[1]), item[0]))
     if collection:
-        results = [work for work in results if work.collection == collection]
+        results = [work for work in results if work.collection_key == collection or
+                   work.collection == collection or work.collection_name == collection]
         results.sort(key=lambda work: (work.metadata.get('year') or work.year or '9999', normalized(work.title)))
     if query:
         needle = normalized(query)
         results = [work for work in results if needle and any(needle in normalized(value) for value in
-                   (work.name, work.title, work.original, work.collection, work.metadata.get('original') or '',
+                   (work.name, work.title, work.original, work.collection, work.collection_name, work.metadata.get('original') or '',
                     *(p['name'] for p in work.metadata.get('cast', []))))]
-    heading = f'搜索「{query}」' if request.path == '/search' and query else collection or {
+    heading = f'搜索「{query}」' if request.path == '/search' and query else labels.get(collection, collection) or {
         'movie': '电影', 'series': '剧集', None: '搜索',
     }[kind]
     groups = []
     if kind == 'movie' and not collection and not query:
-        for name in collections:
-            titles = [work for work in movies if work.collection == name]
-            if len(titles) > 1:
+        for key, name in collections:
+            titles = by_collection.get(key, [])
+            if titles and (len(titles) > 1 or titles[0].metadata.get('collection_id')):
                 cover = next((work for work in titles if art_url(work)), titles[0])
-                groups.append((name, titles, cover))
-        grouped = {work.id for _, titles, _ in groups for work in titles}
+                groups.append((key, name, titles, cover))
+        grouped = {work.id for _, _, titles, _ in groups for work in titles}
         results = [work for work in results if work.id not in grouped]
     return render_template('browse.html', heading=heading, results=results, kind=kind, groups=groups,
                            collections=collections if kind == 'movie' else [], collection=collection,

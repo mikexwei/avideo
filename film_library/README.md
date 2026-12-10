@@ -1,6 +1,6 @@
 # 片库
 
-片库是一个独立的 Flask 站点，通过 `8001` 端口提供电影和剧集的浏览、搜索和播放。电影页把同系列作品放在合集里，搜索依然可以找到单部电影。片库会扫描 `/Volumes/8TB/categorized` 和 `/Volumes/8TB/Series`。新增或移走片源后刷新页面即可。运行数据保存在 `data/film_library/`，包含独立的 SQLite 元数据和字幕缓存。
+片库是一个独立的 Flask 站点，通过 `8001` 端口提供电影和剧集的浏览、搜索和播放。刮削后的电影优先按 TMDB 合集 ID 归组，只列出硬盘上有的片源。搜索依然可以找到单部电影，电影页也保留本地合集筛选。片库会扫描 `/Volumes/8TB/categorized` 和 `/Volumes/8TB/Series`。新增或移走片源后刷新页面即可。运行数据保存在 `data/film_library/`，包含独立的 SQLite 元数据和字幕缓存。
 
 ## 启停
 
@@ -50,3 +50,5 @@
 ```
 
 用 `--refresh` 更新已缓存的数据。同步资料后，可点击作品详情里的演员，查看片库中他参演的作品。
+
+旧缓存可以用 `.venv/bin/python -m film_library.metadata --collections` 补齐 TMDB 合集 ID。这条命令只补齐合集字段。
