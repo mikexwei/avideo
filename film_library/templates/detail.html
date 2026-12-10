@@ -1,19 +1,23 @@
 {% extends 'base.html' %}
 {% from 'resume.html' import resume_cards %}
-{% block title %}{{ work.name }} · 片库{% endblock %}
+{% block title %}{{ viewing_topic.title if viewing_topic else work.name }} · 片库{% endblock %}
 {% block content %}
-<a class="back" href="{{ url_for('title', work_id=work.id) if source else url_for('movies' if work.kind == 'movie' else 'series') }}">
-  ← {{ '返回作品' if source else ('电影' if work.kind == 'movie' else '剧集') }}
+<a class="back" href="{{ url_for('topic_detail', slug=viewing_topic.slug) if viewing_topic else (url_for('title', work_id=work.id) if source else url_for('movies' if work.kind == 'movie' else 'series')) }}">
+  ← {{ viewing_topic.name if viewing_topic else ('返回作品' if source else ('电影' if work.kind == 'movie' else '剧集')) }}
 </a>
 <div class="detail-layout">
   <article>
     <header class="detail-heading">
-      <h1>{{ work.name }}</h1>
+      <h1>{{ viewing_topic.title if viewing_topic else work.name }}</h1>
       {% set original = work.metadata.original or work.original %}
       {% if original and original != work.name %}<div class="original">{{ original }}</div>{% endif %}
       <div class="facts">
         {% if work.metadata.year or work.year %}<span>{{ work.metadata.year or work.year }}</span>{% endif %}
         {% if work.collection_name %}<a href="{{ url_for('movies', collection=work.collection_key) }}">{{ work.collection_name }}</a>{% endif %}
+        {% if viewing_topic %}<a href="{{ url_for('topic_detail', slug=viewing_topic.slug) }}">{{ viewing_topic.name }} · {{ '%02d'|format(viewing_topic.number) }}</a>{% endif %}
+        {% for slug, name in memberships|default([]) if not viewing_topic or slug != viewing_topic.slug %}
+        <a href="{{ url_for('topic_detail', slug=slug) }}">{{ name }}</a>
+        {% endfor %}
         {% if work.metadata.genres %}<span>{{ work.metadata.genres|join(' / ') }}</span>{% endif %}
         {% if work.metadata.imdb or work.imdb %}<a href="https://www.imdb.com/title/{{ work.metadata.imdb or work.imdb }}/" target="_blank" rel="noopener">IMDb ↗</a>{% endif %}
         {% if local_admin() and not source %}<a href="{{ url_for('manage', work_id=work.id) }}">管理作品</a>{% endif %}
@@ -32,11 +36,18 @@
         <a class="button" data-iina="{{ media_url }}" href="{{ media_url }}">用 IINA 打开</a>
         <a class="button" id="player-direct" href="{{ direct_url }}" target="_blank" rel="noopener">打开直链</a>
         <button type="button" data-copy="{{ direct_url }}">复制链接</button>
+        {% if viewing_topic and viewing_topic.following %}
+          {% set next = viewing_topic.following %}
+          <a class="button primary" href="{{ playback_url(next.work, next.work.first, resume=true, topic=viewing_topic.slug) }}">下一部 · {{ '%02d'|format(next.number) }}. {{ next.title }}</a>
+        {% endif %}
         {% if not extra_title and work.kind == 'series' %}
           {% if previous %}<a class="button" href="{{ playback_url(work, previous) }}">← 上一集</a>{% endif %}
           {% if following %}<a class="button" href="{{ playback_url(work, following) }}">下一集 →</a>{% endif %}
         {% endif %}
       </div>
+      {% if viewing_topic and viewing_topic.skipped %}
+      <p class="minor">{{ '下一部前有' if viewing_topic.following else '后面还有' }} {{ viewing_topic.skipped }} 部未收录。</p>
+      {% endif %}
       <div class="track-actions">
         <label for="subtitle">字幕</label>
         <select id="subtitle">
@@ -58,13 +69,13 @@
       <details class="file-list" open>
         <summary>切换片源</summary>
         {% for option in sources %}
-        <a href="{{ playback_url(work, key, loop.index0) }}" {% if loop.index0 == source_index %}aria-current="page"{% endif %}>{{ option.path.name }}</a>
+        <a href="{{ playback_url(work, key, loop.index0, topic=viewing_topic.slug if viewing_topic else none) }}" {% if loop.index0 == source_index %}aria-current="page"{% endif %}>{{ option.path.name }}</a>
         {% endfor %}
       </details>
       {% endif %}
     {% else %}
       <div class="actions">
-        <a class="button primary" href="{{ playback_url(work, key) }}">▶ {{ '播放电影' if work.kind == 'movie' else ('播放 ' ~ episode_label(work, key)) }}</a>
+        <a class="button primary" href="{{ playback_url(work, key, topic=viewing_topic.slug if viewing_topic else none) }}">▶ {{ '播放电影' if work.kind == 'movie' else ('播放 ' ~ episode_label(work, key)) }}</a>
       </div>
       <section id="resume" {% if not resume %}hidden{% endif %}>
         <h2>继续观看</h2>

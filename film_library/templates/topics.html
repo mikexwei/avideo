@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}专题 · 片库{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>专题</h1></div>
+{% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+<div class="topic-grid">
+  {% for slug, name, count in topics %}
+  <article class="topic-card">
+    <a href="{{ url_for('topic_detail', slug=slug) }}"><strong>{{ name }}</strong><span class="minor">{{ count }} 部电影</span></a>
+    {% if local_admin() %}<a class="button" href="{{ url_for('topic_manage', slug=slug) }}">管理</a>{% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% if local_admin() %}
+<section class="manage-panel">
+  <h2>新建专题</h2>
+  <form method="post" action="{{ url_for('topic_create') }}">
+    <input type="hidden" name="csrf" value="{{ admin_token }}">
+    <label>专题名称 <input name="name" required maxlength="80"></label>
+    <button type="submit">新建</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

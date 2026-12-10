@@ -8,6 +8,7 @@
 <div class="page-heading">
   <h1>Dashboard</h1>
   <p class="minor">已同步 {{ synced }} 部 · 待处理 {{ pending|length }} 部 · 已忽略 {{ ignored|length }} 部</p>
+  <a class="button" href="{{ url_for('topics_index') }}">管理专题</a>
 </div>
 <section class="manage-panel" id="resume">
   <h2>最近播放</h2>

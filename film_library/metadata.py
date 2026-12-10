@@ -154,7 +154,8 @@ def fetch(session, work, tmdb_id):
                      'role': simplified(person.get('character') or ' / '.join(roles))})
     return {
         'tmdb_id': tmdb_id, 'title': title, 'original': info.get(f'original_{title_key}'),
-        'year': (info.get(date_key) or '')[:4], 'overview': simplified(mainland.get('overview') or info.get('overview')),
+        'year': (info.get(date_key) or '')[:4], 'release_date': info.get(date_key) or '',
+        'overview': simplified(mainland.get('overview') or info.get('overview')),
         'genres': [simplified(g['name']) for g in info.get('genres', [])], 'cast': cast,
         **collection_fields(info),
         'imdb': info.get('external_ids', {}).get('imdb_id') or work.imdb,

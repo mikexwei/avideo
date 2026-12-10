@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% block title %}管理 {{ topic.name }} · 片库{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('topic_detail', slug=topic.slug) }}">← 查看专题</a>
+<div class="page-heading"><h1>{{ topic.name }}</h1></div>
+{% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+<section class="manage-panel">
+  <h2>添加电影</h2>
+  <form method="post" action="{{ url_for('topic_add', slug=topic.slug) }}">
+    <input type="hidden" name="csrf" value="{{ admin_token }}">
+    <label>从片库选择
+      <select name="work_id" required>
+        <option value="">选择电影</option>
+        {% for work in movies %}<option value="{{ work.id }}">{{ work.name }} {{ work.metadata.year or work.year }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit">加入专题</button>
+  </form>
+  <form method="post" action="{{ url_for('topic_add', slug=topic.slug) }}">
+    <input type="hidden" name="csrf" value="{{ admin_token }}">
+    <label>用 TMDB 编号添加
+      <input name="tmdb_id" inputmode="numeric" pattern="[0-9]{1,12}" required>
+    </label>
+    <button type="submit">加入专题</button>
+  </form>
+</section>
+<section>
+  <div class="section-heading">
+    <h2>{{ '手动顺序' if topic.manual else '上映顺序' }}</h2>
+    {% if topic.manual %}
+    <form method="post" action="{{ url_for('topic_order', slug=topic.slug) }}">
+      <input type="hidden" name="csrf" value="{{ admin_token }}">
+      <button name="action" value="release">恢复上映顺序</button>
+    </form>
+    {% endif %}
+  </div>
+  <ol class="topic-list">
+    {% for entry in topic.entries %}
+    <li class="topic-row" id="entry-{{ entry.id }}">
+      <span class="topic-number">{{ '%02d'|format(entry.number) }}</span>
+      <span class="topic-film"><span><strong>{{ entry.title }}</strong>{% if not entry.work %}<small>未收录</small>{% endif %}</span></span>
+      <form class="actions" method="post" action="{{ url_for('topic_order', slug=topic.slug) }}">
+        <input type="hidden" name="csrf" value="{{ admin_token }}">
+        <input type="hidden" name="entry" value="{{ entry.id }}">
+        <button name="action" value="up" aria-label="上移 {{ entry.title }}" {% if loop.first %}disabled{% endif %}>上移</button>
+        <button name="action" value="down" aria-label="下移 {{ entry.title }}" {% if loop.last %}disabled{% endif %}>下移</button>
+        <button name="action" value="remove" aria-label="从专题移除 {{ entry.title }}">移除</button>
+      </form>
+    </li>
+    {% else %}
+    <li class="notice">这个专题还没有电影。</li>
+    {% endfor %}
+  </ol>
+</section>
+{% endblock %}

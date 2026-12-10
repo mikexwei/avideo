@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block title %}{{ topic.name }} · 片库{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('topics_index') }}">← 专题</a>
+<div class="page-heading">
+  <h1>{{ topic.name }}</h1>
+  {% set available = topic.entries|selectattr('work')|list|length %}
+  <p class="minor">已收录 {{ available }} / {{ topic.entries|length }} · {{ '手动排序' if topic.manual else '按上映日期' }}</p>
+  {% if local_admin() %}<a class="button" href="{{ url_for('topic_manage', slug=topic.slug) }}">管理专题</a>{% endif %}
+</div>
+{% if topic.entries %}
+<ol class="topic-list">
+  {% for entry in topic.entries %}
+  <li class="topic-row">
+    <span class="topic-number">{{ '%02d'|format(entry.number) }}</span>
+    <span class="topic-film">
+      {% if entry.work and art_url(entry.work) %}<img src="{{ art_url(entry.work) }}" width="38" height="55" alt="" loading="lazy">{% endif %}
+      <span><strong>{{ entry.title }}</strong>{% if entry.release %}<small>{{ entry.release }}</small>{% endif %}</span>
+    </span>
+    {% if entry.work %}
+    <a class="button" href="{{ playback_url(entry.work, entry.work.first, resume=true, topic=topic.slug) }}" aria-label="播放 {{ entry.title }}">播放</a>
+    {% else %}
+    <span class="minor">未收录</span>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% else %}<p class="notice">这个专题还没有电影。</p>{% endif %}
+{% endblock %}

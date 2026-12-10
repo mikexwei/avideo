@@ -14,7 +14,7 @@
     <div class="shell top-inner">
       <a class="brand" href="{{ url_for('home') }}"><span class="mark" aria-hidden="true"></span>片库</a>
       <nav aria-label="主导航">
-        {% for endpoint, label in [('home', '首页'), ('movies', '电影'), ('series', '剧集')] %}
+        {% for endpoint, label in [('home', '首页'), ('movies', '电影'), ('series', '剧集'), ('topics_index', '专题')] %}
         <a href="{{ url_for(endpoint) }}" {% if request.endpoint == endpoint %}aria-current="page"{% endif %}>{{ label }}</a>
         {% endfor %}
       </nav>

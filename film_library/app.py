@@ -18,8 +18,10 @@ from itsdangerous import BadSignature, URLSafeSerializer
 
 from . import DATA, ROOTS
 from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, numbered_title
-from .metadata import collection_members, database, enrich, read_token, scan_library, sync_work
+from .localization import simplified
+from .metadata import api, collection_members, database, enrich, read_token, scan_library, sync_work
 from .organize import organize_work
+from .topics import add_entry, change_order, create_topic, movie_topics, read_topic, topic_list
 
 app = Flask(__name__)
 ADMIN_TOKEN = secrets.token_urlsafe(32)
@@ -70,9 +72,9 @@ def art_url(work):
     return ''
 
 
-def playback_url(work, key, source=0, resume=False):
+def playback_url(work, key, source=0, resume=False, topic=None):
     return url_for('play', work_id=work.id, season=key[0], episode=key[1], source=source or None,
-                   resume=1 if resume else None)
+                   resume=1 if resume else None, topic=topic)
 
 
 def episode_label(work, key):
@@ -318,6 +320,106 @@ def dashboard():
                            synced=sum(bool(work.metadata) for work in works), resume=recent_playback(catalogue()))
 
 
+@app.get('/topics')
+def topics_index():
+    return render_template('topics.html', topics=topic_list(), message=request.args.get('message', ''))
+
+
+def lookup_topic(slug):
+    topic = read_topic(slug, catalogue())
+    if topic is None:
+        abort(404)
+    return topic
+
+
+@app.get('/topics/<slug>')
+def topic_detail(slug):
+    return render_template('topic_detail.html', topic=lookup_topic(slug))
+
+
+@app.post('/dashboard/topics')
+def topic_create():
+    name = request.form.get('name', '').strip()
+    if not name or len(name) > 80:
+        abort(400, '请输入不超过 80 个字符的专题名称。')
+    slug = create_topic(name)
+    if slug is None:
+        return redirect(url_for('topics_index', message='这个专题名称已存在。'), code=303)
+    return redirect(url_for('topic_manage', slug=slug), code=303)
+
+
+@app.get('/dashboard/topics/<slug>')
+def topic_manage(slug):
+    topic = lookup_topic(slug)
+    members = {entry['work'].id for entry in topic['entries'] if entry['work']}
+    movies = sorted((work for work in catalogue().values() if work.kind == 'movie' and work.id not in members),
+                    key=lambda work: normalized(work.name))
+    return render_template('topic_manage.html', topic=topic, movies=movies, message=request.args.get('message', ''))
+
+
+@app.post('/dashboard/topics/<slug>/entries')
+def topic_add(slug):
+    lookup_topic(slug)
+    work_id = request.form.get('work_id')
+    if work_id:
+        work = lookup(work_id)
+        if work.kind != 'movie':
+            abort(400)
+        tmdb_id = work.metadata.get('tmdb_id')
+        title = work.name
+        release = work.metadata.get('release_date') or work.metadata.get('year') or work.year
+    else:
+        raw_id = request.form.get('tmdb_id', '').strip()
+        if not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id) > 12 or not int(raw_id):
+            abort(400, '请输入有效的 TMDB 电影编号。')
+        tmdb_id, title, release = int(raw_id), '', ''
+    if tmdb_id and len(release or '') < 10:
+        token = read_token()
+        if not token and not work_id:
+            return redirect(url_for('topic_manage', slug=slug, message='无法读取 TMDB 令牌。'), code=303)
+        if token:
+            try:
+                with requests.Session() as session:
+                    session.headers['Authorization'] = f'Bearer {token}'
+                    info = api(session, f'movie/{tmdb_id}', language='zh-CN')
+            except requests.RequestException:
+                if not work_id:
+                    return redirect(url_for('topic_manage', slug=slug, message='无法获取电影资料，请核对 TMDB 编号。'), code=303)
+            else:
+                title = simplified(info['title'])
+                release = info.get('release_date') or release
+    added = add_entry(slug, tmdb_id, work_id, title, release or '')
+    return redirect(url_for('topic_manage', slug=slug, message='已加入专题。' if added else '这部电影已在专题中。'), code=303)
+
+
+@app.post('/dashboard/topics/<slug>/order')
+def topic_order(slug):
+    lookup_topic(slug)
+    action = request.form.get('action')
+    entry_id = request.form.get('entry', type=int)
+    if action not in ('release', 'up', 'down', 'remove') or (action != 'release' and entry_id is None):
+        abort(400)
+    change_order(slug, entry_id, action)
+    anchor = f'entry-{entry_id}' if action in ('up', 'down') else None
+    return redirect(url_for('topic_manage', slug=slug, _anchor=anchor), code=303)
+
+
+def topic_playback(work):
+    slug = request.args.get('topic')
+    if not slug or work.kind != 'movie':
+        return None
+    topic = read_topic(slug, catalogue())
+    if not topic:
+        return None
+    for index, entry in enumerate(topic['entries']):
+        if entry['work'] and entry['work'].id == work.id:
+            following = next((item for item in topic['entries'][index + 1:] if item['work']), None)
+            skipped = (following['number'] - entry['number'] - 1 if following else len(topic['entries']) - index - 1)
+            return dict(slug=slug, name=topic['name'], title=entry['title'], number=entry['number'],
+                        following=following, skipped=skipped)
+    return None
+
+
 @app.get('/dashboard/work/<work_id>')
 def manage(work_id):
     work = lookup(work_id)
@@ -433,7 +535,8 @@ def title(work_id):
         key = next((item for item in work.episodes if item[0] == season), None)
         if key is None:
             abort(404)
-    return render_template('detail.html', work=work, key=key, resume=recent_playback({work.id: work}))
+    return render_template('detail.html', work=work, key=key, resume=recent_playback({work.id: work}),
+                           memberships=movie_topics(work), viewing_topic=topic_playback(work))
 
 
 @app.get('/title/<work_id>/<int:season>/<int:episode>')
@@ -472,7 +575,7 @@ def player(work, key, sources, extra_title=None):
                            previous=keys[position - 1] if position else None,
                            following=keys[position + 1] if position + 1 < len(keys) else None,
                            media_url=stream_url(work, source), direct_url=stream_url(work, source, start or 0),
-                           asset=asset, start=start,
+                           asset=asset, start=start, viewing_topic=None if extra_title else topic_playback(work),
                            playback_token=None if extra_title else PLAYBACK_TOKENS.dumps((work.id, asset)))
 
 
