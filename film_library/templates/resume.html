@@ -8,6 +8,7 @@
       <small>{{ entry.label }} · {{ '已看完' if entry.finished else playback_time(entry.seconds) }}{% if entry.duration and not entry.finished %} / {{ playback_time(entry.duration) }}{% endif %}</small>
       {% if entry.duration %}<progress value="{{ entry.seconds }}" max="{{ entry.duration }}" aria-label="播放进度"></progress>{% endif %}
       <a class="resume-direct" href="{{ entry.direct }}" target="_blank" rel="noopener">打开直链</a>
+      <a class="resume-direct" data-iina="{{ entry.direct }}" href="{{ entry.direct }}">用 IINA 打开</a>
     </div>
   </article>
   {% endfor %}

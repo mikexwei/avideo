@@ -18,6 +18,14 @@
 
 其他格式可以在 macOS 用 IINA 播放，也可以复制流地址到外部播放器。浏览器字幕用 FFmpeg 和 FFprobe 将文本轨转换为 WebVTT。ASS 的样式和图像字幕可用外部播放器查看。外挂字幕可以从播放页下载后在 IINA 中打开。
 
+使用 IINA 回传进度时，在每台用于播放的 Mac 上加载本仓库的 `integrations/iina-avideo` 插件，然后在 IINA 的插件设置里启用。插件的「片库地址」填写实际使用的地址，例如 `http://10.0.0.30:8001`。本机也可使用 `http://127.0.0.1:8001`。从 Dashboard 点「用 IINA 打开」，或把片库直链粘贴进 IINA，插件会读取起播位置，并在播放、暂停和关闭时同步进度。
+
+从仓库根目录安装或链接此插件：
+
+```sh
+/Applications/IINA.app/Contents/MacOS/iina-plugin link integrations/iina-avideo
+```
+
 ## Dashboard
 
 在运行片库的 Mac 上打开 [Dashboard](http://127.0.0.1:8001/dashboard)，可以上传文件、查看待刮削或已忽略的作品。电影可选填合集名，剧集需要填写对应的剧名目录。也可以从作品详情进入「管理作品」重新刮削资料或移除作品。

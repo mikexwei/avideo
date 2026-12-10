@@ -41,9 +41,8 @@ for (const button of document.querySelectorAll("[data-copy]")) {
     }
   });
 }
-const iina = document.getElementById("iina");
-if (iina) {
-  iina.href = "iina://open?url=" + encodeURIComponent(new URL(iina.dataset.media, location.href).href);
+for (const link of document.querySelectorAll("[data-iina]")) {
+  link.href = "iina://open?url=" + encodeURIComponent(new URL(link.dataset.iina, location.href).href);
 }
 
 const player = document.getElementById("player");

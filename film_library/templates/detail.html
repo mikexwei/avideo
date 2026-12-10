@@ -29,7 +29,7 @@
              aria-label="{{ work.name }} {{ extra_title or episode_label(work, key) }}"></video>
       <p class="notice" id="play-error" role="status" hidden>浏览器无法播放此片源，可以用 IINA 或复制播放链接。</p>
       <div class="actions playback-actions">
-        <a class="button" id="iina" data-media="{{ media_url }}" href="{{ media_url }}">用 IINA 打开</a>
+        <a class="button" data-iina="{{ media_url }}" href="{{ media_url }}">用 IINA 打开</a>
         <a class="button" id="player-direct" href="{{ direct_url }}" target="_blank" rel="noopener">打开直链</a>
         <button type="button" data-copy="{{ direct_url }}">复制链接</button>
         {% if not extra_title and work.kind == 'series' %}

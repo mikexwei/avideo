@@ -117,6 +117,8 @@ playwright install chromium
 
 使用支持正式插件系统的 IINA 1.4 或更高版本。用 IINA 自带的 `iina-plugin link integrations/iina-avideo` 从项目目录加载插件，然后重启 IINA 并在插件设置中启用。插件的「AVideo 地址」应与复制的播放直链的源地址一致，默认是 `http://localhost:8000`。用 IINA 打开该地址下的 AVideo 播放直链后，播放会话会回传到同一份影片历史。插件只向配置的 AVideo 地址发送记录。
 
+同一插件也支持片库 `8001` 的播放直链。「片库地址」单独设置。片库的播放进度和续播位置详见 [片库说明](film_library/README.md)。
+
 ---
 
 ## 高级工具

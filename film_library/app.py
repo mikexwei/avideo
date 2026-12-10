@@ -118,9 +118,33 @@ def valid_seconds(value):
     return type(value) in (int, float) and 0 <= value <= 7 * 86400 and math.isfinite(value)
 
 
+@app.get('/playback/iina')
+def iina_position():
+    kind = request.args.get('kind', '')
+    name = request.args.get('name', '')
+    path = media_path(kind, name, VIDEO).relative_to(ROOTS[kind])
+    work = next((work for work in catalogue().values() if work.kind == kind and any(
+        source.path == path for variants in work.episodes.values() for source in variants)), None)
+    if not work:
+        abort(404)
+    asset = identifier(path.as_posix())
+    start = saved_start(work.id, asset)
+    response = jsonify(token=PLAYBACK_TOKENS.dumps((work.id, asset)), seconds=start,
+                       report=url_for('save_position'))
+    response.cache_control.no_store = True
+    return response
+
+
 @app.post('/playback/position')
 def save_position():
-    payload = playback_json()
+    if request.mimetype == 'application/x-www-form-urlencoded' and request.headers.get('X-Film-Playback') == 'iina':
+        request.max_content_length = 16 * 1024
+        finished = request.form.get('finished')
+        payload = dict(token=request.form.get('token'), seconds=request.form.get('seconds', type=float),
+                       duration=request.form.get('duration', type=float),
+                       finished=finished == '1' if finished in ('0', '1') else None)
+    else:
+        payload = playback_json()
     if not isinstance(payload, dict) or not isinstance(payload.get('token'), str):
         abort(400)
     try:
@@ -378,18 +402,20 @@ def extra(work_id, index):
     return player(work, work.first, [work.extras[index]], extra_title=work.extras[index].path.stem)
 
 
+def saved_start(work_id, asset):
+    with database() as db:
+        progress = db.execute('SELECT seconds, finished FROM playback_position WHERE work_id=? AND asset=?',
+                              (work_id, asset)).fetchone()
+    return (0 if progress[1] else progress[0]) if progress else None
+
+
 def player(work, key, sources, extra_title=None):
     source_index = request.args.get('source', 0, type=int)
     if not sources or not 0 <= source_index < len(sources):
         abort(404)
     source = sources[source_index]
     asset = identifier(source.path.as_posix())
-    progress = None
-    if not extra_title:
-        with database() as db:
-            progress = db.execute('SELECT seconds, finished FROM playback_position WHERE work_id=? AND asset=?',
-                                  (work.id, asset)).fetchone()
-    start = (0 if progress[1] else progress[0]) if progress else None
+    start = None if extra_title else saved_start(work.id, asset)
     keys = [item for season in work.seasons for item in work.episodes if item[0] == season]
     position = keys.index(key)
     return render_template('detail.html', work=work, key=key, sources=sources, source=source,

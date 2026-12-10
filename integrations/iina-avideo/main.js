@@ -70,3 +70,92 @@ setInterval(() => {
   sample();
   if (Date.now() - session.lastReport >= 10_000) send();
 }, 500);
+
+let libraryPlayback;
+
+function sampleLibrary(current) {
+  const seconds = mpv.getNumber('time-pos');
+  const duration = mpv.getNumber('duration');
+  if (!Number.isFinite(seconds) || !Number.isFinite(duration) || seconds < 0 || duration <= 0) return;
+  current.seconds = Math.min(seconds, duration);
+  current.duration = duration;
+}
+
+function reportLibrary(current, finished = false) {
+  if (!current?.report || !current.duration || (!current.seconds && !current.sent && !finished)) return;
+  const key = finished ? 'finished' : current.seconds.toFixed(1);
+  if (key === current.sent) return;
+  current.sent = key;
+  current.lastReport = Date.now();
+  const data = { token: current.token, seconds: current.seconds.toFixed(3),
+    duration: current.duration.toFixed(3), finished: finished ? '1' : '0' };
+  current.queue = current.queue.then(() => http.post(current.report, {
+    data, headers: { 'X-Film-Playback': 'iina' }
+  })).catch(() => {
+    if (current.sent === key) current.sent = null;
+    log.log('片库播放进度同步失败');
+  });
+}
+
+function closeLibrary(finished = false) {
+  reportLibrary(libraryPlayback, finished);
+  libraryPlayback = null;
+}
+
+event.on('iina.file-loaded', async url => {
+  closeLibrary();
+  if (typeof url !== 'string') return;
+  const configured = String(preferences.get('filmLibrary') || '').trim().replace(/\/$/, '');
+  const origins = [configured, 'http://127.0.0.1:8001', 'http://localhost:8001'];
+  const origin = origins.find(value => /^https?:\/\/[a-z0-9.:[\]-]+$/i.test(value) && url.startsWith(value + '/'));
+  if (!origin) return;
+  const match = /^\/media\/(movie|series)\/([^?#]+)/.exec(url.slice(origin.length));
+  if (!match) return;
+  let name = match[2];
+  try { name = decodeURIComponent(name); } catch { /* IINA can pass a decoded filename. */ }
+
+  const current = { lastReport: Date.now(), queue: Promise.resolve() };
+  libraryPlayback = current;
+  try {
+    const response = await http.get(origin + '/playback/iina', { params: { kind: match[1], name } });
+    if (libraryPlayback !== current) return;
+    const data = JSON.parse(response.text);
+    if (typeof data.token !== 'string' || data.report !== '/playback/position') return;
+    current.report = origin + data.report;
+    current.token = data.token;
+    sampleLibrary(current);
+    if (Number.isFinite(data.seconds) && data.seconds >= 0 &&
+        data.seconds < current.duration - 1 && Math.abs(data.seconds - current.seconds) > 1) {
+      mpv.command('seek', [String(data.seconds), 'absolute+exact']);
+    }
+  } catch {
+    log.log('无法读取片库续播位置');
+  }
+});
+
+event.on('mpv.seek', () => {
+  if (libraryPlayback) libraryPlayback.seeked = true;
+});
+event.on('mpv.playback-restart', () => {
+  if (!libraryPlayback) return;
+  sampleLibrary(libraryPlayback);
+  if (libraryPlayback.seeked) {
+    libraryPlayback.seeked = false;
+    reportLibrary(libraryPlayback);
+  }
+});
+event.on('mpv.pause.changed', () => {
+  if (!libraryPlayback) return;
+  sampleLibrary(libraryPlayback);
+  reportLibrary(libraryPlayback);
+});
+event.on('mpv.end-file', () => {
+  const current = libraryPlayback;
+  closeLibrary(current?.duration > 0 && (mpv.getFlag('eof-reached') || current.duration - current.seconds < 1));
+});
+event.on('iina.window-will-close', () => closeLibrary());
+setInterval(() => {
+  if (!libraryPlayback || mpv.getFlag('seeking')) return;
+  sampleLibrary(libraryPlayback);
+  if (Date.now() - libraryPlayback.lastReport >= 5000) reportLibrary(libraryPlayback);
+}, 500);
