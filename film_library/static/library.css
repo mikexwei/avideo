@@ -132,3 +132,21 @@ video { display: block; width: 100%; max-height: 72vh; aspect-ratio: 16 / 9; bac
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .resume-grid { grid-template-columns: 1fr; }
 }
+
+.dashboard-link { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; }
+.standalone { margin-top: 28px; }
+.manage-panel { padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.manage-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 12px; }
+.manage-fields label, .manage-panel label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.manage-panel input:not([type=checkbox]) { min-height: 44px; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--bg); color: var(--text); }
+.manage-panel button { margin-block: 6px; }
+.manage-panel progress { max-width: 100%; accent-color: var(--accent); }
+.manage-list { list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }
+.manage-list li { display: grid; gap: 8px; align-items: center; grid-template-columns: minmax(130px, 1fr) 2fr; min-height: 44px; padding: 8px 10px; border-top: 1px solid var(--line); }
+.manage-list a { color: var(--accent); }
+.delete-form { margin-top: 12px; }
+button.danger { color: #ffc4b8; border-color: #965548; }
+@media (max-width: 660px) {
+  .manage-list li { grid-template-columns: 1fr; gap: 3px; }
+  .manage-fields label { width: 100%; }
+}

@@ -1,17 +1,23 @@
-"""Independent, read-only playback service for the film library."""
+"""Independent playback and catalogue management for the film library."""
 import json
+import secrets
+import shutil
 import subprocess
 import tempfile
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 
-from flask import Flask, Response, abort, g, jsonify, render_template, request, send_file, url_for
+import requests
+from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file, url_for
 
 from . import DATA, ROOTS
 from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, scan
-from .metadata import database, enrich
+from .metadata import database, enrich, read_token, sync_work
 
 app = Flask(__name__)
+ADMIN_TOKEN = secrets.token_urlsafe(32)
+MEDIA_WRITE_LOCK = Lock()
 TEXT_CODECS = {'subrip', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
 LANGUAGES = {'chi': '中文', 'zho': '中文', 'cmn': '中文', 'eng': '英语', 'jpn': '日语'}
 
@@ -62,7 +68,24 @@ def episode_label(work, key):
     return f'第 {key[0]} 季 · 第 {key[1]} 集'
 
 
-app.jinja_env.globals.update(art_url=art_url, playback_url=playback_url, episode_label=episode_label)
+def local_admin():
+    return request.remote_addr == '127.0.0.1' and request.host in ('127.0.0.1:8001', 'localhost:8001')
+
+
+@app.before_request
+def protect_admin():
+    if not request.path.startswith('/dashboard'):
+        return
+    if not local_admin():
+        abort(403, '请在运行片库的 Mac 上通过 http://127.0.0.1:8001/dashboard 管理。')
+    if request.method == 'POST':
+        token = request.headers.get('X-Film-CSRF', '') if request.endpoint == 'upload' else request.form.get('csrf', '')
+        if not secrets.compare_digest(token.encode(), ADMIN_TOKEN.encode()):
+            abort(403)
+
+
+app.jinja_env.globals.update(art_url=art_url, playback_url=playback_url, episode_label=episode_label,
+                             local_admin=local_admin, admin_token=ADMIN_TOKEN)
 
 
 @app.get('/', endpoint='home')
@@ -91,6 +114,7 @@ def browse(kind=None):
     results = movies if kind == 'movie' else series if kind == 'series' else works
     if collection:
         results = [work for work in results if work.collection == collection]
+        results.sort(key=lambda work: (work.metadata.get('year') or work.year or '9999', normalized(work.title)))
     if query:
         needle = normalized(query)
         results = [work for work in results if needle and any(needle in normalized(value) for value in
@@ -99,9 +123,18 @@ def browse(kind=None):
     heading = f'搜索「{query}」' if request.path == '/search' and query else collection or {
         'movie': '电影', 'series': '剧集', None: '搜索',
     }[kind]
-    return render_template('browse.html', heading=heading, results=results, kind=kind,
+    groups = []
+    if kind == 'movie' and not collection and not query:
+        for name in collections:
+            titles = [work for work in movies if work.collection == name]
+            if len(titles) > 1:
+                cover = next((work for work in titles if art_url(work)), titles[0])
+                groups.append((name, titles, cover))
+        grouped = {work.id for _, titles, _ in groups for work in titles}
+        results = [work for work in results if work.id not in grouped]
+    return render_template('browse.html', heading=heading, results=results, kind=kind, groups=groups,
                            collections=collections if kind == 'movie' else [], collection=collection,
-                           query=query, offline=offline)
+                           query=query, offline=offline, total=len(movies) if groups else len(results))
 
 
 @app.get('/actor/<int:person_id>')
@@ -118,6 +151,115 @@ def actor(person_id):
         abort(404)
     results.sort(key=lambda work: (work.metadata.get('year') or work.year, work.name), reverse=True)
     return render_template('browse.html', heading=name, results=results, actor_filter=True)
+
+
+@app.get('/dashboard')
+def dashboard():
+    works = sorted(catalogue().values(), key=lambda work: normalized(work.name))
+    with database() as db:
+        issues = dict(db.execute('SELECT work_id, message FROM scrape_issue'))
+    ignored = [work for work in works if work.skip_scrape]
+    pending = [work for work in works if not work.skip_scrape and (not work.metadata or work.id in issues)]
+    return render_template('dashboard.html', works=works, ignored=ignored, pending=pending, issues=issues,
+                           synced=sum(bool(work.metadata) for work in works))
+
+
+@app.get('/dashboard/work/<work_id>')
+def manage(work_id):
+    work = lookup(work_id)
+    files = [source.path for sources in work.episodes.values() for source in sources]
+    files.extend(source.path for source in work.extras)
+    return render_template('manage.html', work=work, files=files, message=request.args.get('message', ''))
+
+
+@app.post('/dashboard/work/<work_id>/scrape')
+def scrape(work_id):
+    work = lookup(work_id)
+    if work.skip_scrape:
+        return redirect(url_for('manage', work_id=work.id, message='片名只有数字，已跳过刮削。'), code=303)
+    raw_id = request.form.get('tmdb_id', '').strip()
+    if raw_id and (not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id) > 12 or int(raw_id) < 1):
+        abort(400, '请输入有效的 TMDB 数字编号。')
+    token = read_token()
+    if not token:
+        return redirect(url_for('manage', work_id=work.id, message='无法读取 TMDB 令牌。'), code=303)
+    with requests.Session() as session:
+        session.headers['Authorization'] = f'Bearer {token}'
+        _, message, _ = sync_work(session, work, int(raw_id) if raw_id else None)
+    return redirect(url_for('manage', work_id=work.id, message=message), code=303)
+
+
+def valid_component(name):
+    return bool(name and not name.startswith('.') and len(name.encode()) <= 255
+                and not any(char in '/\\<>:"|?*' or ord(char) < 32 for char in name))
+
+
+@app.post('/dashboard/upload')
+def upload():
+    kind = request.args.get('kind', '')
+    name = request.args.get('name', '')
+    group = request.args.get('group', '').strip()
+    root = ROOTS.get(kind)
+    if (root is None or not valid_component(name) or Path(name).suffix.lower() not in VIDEO
+            or (group and not valid_component(group)) or (kind == 'series' and not group)):
+        return jsonify(error='请输入有效的影片文件名。上传剧集时需要填写剧名。'), 400
+    if request.mimetype != 'application/octet-stream' or not request.content_length:
+        return jsonify(error='请选择要上传的视频文件。'), 400
+    if not root.is_dir() or root.resolve() != root:
+        return jsonify(error='媒体目录不可用，请检查 8TB 硬盘。'), 503
+    if kind == 'movie' and group and group != '周星驰':
+        group = f'({group})'
+    folder = root / group
+    if folder.resolve() != folder:
+        return jsonify(error='目标文件夹不可用。'), 409
+    destination = folder / name
+    try:
+        with tempfile.TemporaryDirectory(dir=root, prefix='.upload-') as directory:
+            temporary = Path(directory) / 'video'
+            with temporary.open('wb') as output:
+                shutil.copyfileobj(request.stream, output, length=1024 * 1024)
+                if output.tell() != request.content_length:
+                    return jsonify(error='上传未完成。'), 400
+            with MEDIA_WRITE_LOCK:
+                folder.mkdir(exist_ok=True)
+                if destination.exists() or destination.is_symlink():
+                    return jsonify(error='已有同名文件。'), 409
+                temporary.rename(destination)
+    except OSError:
+        return jsonify(error='无法将视频保存到 8TB，请检查权限或剩余空间。'), 507
+    relative = destination.relative_to(root)
+    work = next((work for work in catalogue().values() if work.kind == kind and any(source.path == relative
+                 for sources in work.episodes.values() for source in sources)), None)
+    return jsonify(url=url_for('manage', work_id=work.id) if work else url_for('dashboard'))
+
+
+@app.post('/dashboard/work/<work_id>/delete')
+def delete_work(work_id):
+    if request.form.get('confirm') != 'yes':
+        abort(400, '请确认移到回收目录。')
+    with MEDIA_WRITE_LOCK:
+        work = lookup(work_id)
+        paths = {source.path for sources in work.episodes.values() for source in sources}
+        paths.update(source.path for source in work.extras)
+        root = ROOTS[work.kind]
+        trash = root / '.film-library-trash'
+        if trash.is_symlink():
+            abort(409, '回收目录不可用。')
+        verified = [media_path(work.kind, path, VIDEO) for path in sorted(paths)]
+        moved = []
+        try:
+            trash.mkdir(exist_ok=True)
+            batch = Path(tempfile.mkdtemp(prefix=f'{work.id}-', dir=trash))
+            for path in verified:
+                destination = batch / path.relative_to(root)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                path.rename(destination)
+                moved.append((path, destination))
+        except OSError:
+            for path, destination in reversed(moved):
+                destination.rename(path)
+            abort(507, '无法移动片源，请检查硬盘。')
+    return redirect(url_for('dashboard'), code=303)
 
 
 @app.get('/title/<work_id>')

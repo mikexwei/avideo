@@ -1,0 +1,48 @@
+{% extends 'base.html' %}
+{% block title %}Dashboard · 片库{% endblock %}
+{% macro work_link(work) %}
+<a href="{{ url_for('manage', work_id=work.id) }}">{{ work.name }}</a>
+{% endmacro %}
+{% block content %}
+<div class="page-heading">
+  <h1>Dashboard</h1>
+  <p class="minor">已同步 {{ synced }} 部 · 待处理 {{ pending|length }} 部 · 已忽略 {{ ignored|length }} 部</p>
+</div>
+<section class="manage-panel">
+  <h2>上传视频</h2>
+  <form id="film-upload" action="{{ url_for('upload') }}" data-csrf="{{ admin_token }}">
+    <div class="manage-fields">
+      <label>类型 <select name="kind"><option value="movie">电影</option><option value="series">剧集</option></select></label>
+      <label>电影合集或剧名 <input name="group" placeholder="电影合集选填，剧名必填" maxlength="120"></label>
+      <label>视频文件 <input name="video" type="file" accept="video/*,.mkv,.mkv1,.mkv2,.rmvb,.ts,.mp41" required></label>
+    </div>
+    <p class="minor">电影建议使用「片名.年份」命名，剧集使用 S01E01 这样的季集编号。</p>
+    <button type="submit">上传</button>
+    <progress max="100" value="0" aria-label="上传进度" hidden></progress>
+    <p class="minor" id="upload-status" role="status" hidden></p>
+  </form>
+</section>
+<section class="manage-panel">
+  <h2>已忽略刮削</h2>
+  {% if ignored %}
+  <p class="minor">这些电影的片名只有数字。请确认片名并重命名文件，再重新刮削。</p>
+  <ul class="manage-list">
+    {% for work in ignored %}<li>{{ work_link(work) }}<span class="minor">{{ work.episodes[work.first][0].path }}</span></li>{% endfor %}
+  </ul>
+  {% else %}<p class="minor">暂无已忽略的电影。</p>{% endif %}
+</section>
+<section class="manage-panel">
+  <h2>待处理作品</h2>
+  {% if pending %}
+  <ul class="manage-list">
+    {% for work in pending %}
+    <li>{{ work_link(work) }}<span class="minor">{{ issues.get(work.id, '尚未同步或需要确认匹配') }}</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="minor">暂无待处理作品。</p>{% endif %}
+</section>
+<details class="file-list">
+  <summary>全部作品（{{ works|length }}）</summary>
+  {% for work in works %}{{ work_link(work) }}{% endfor %}
+</details>
+{% endblock %}

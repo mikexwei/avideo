@@ -151,3 +151,43 @@ if (player) {
     }
   });
 }
+
+const upload = document.getElementById("film-upload");
+if (upload) {
+  const kind = upload.elements.kind;
+  const group = upload.elements.group;
+  kind.addEventListener("change", () => { group.required = kind.value === "series"; });
+  upload.addEventListener("submit", event => {
+    event.preventDefault();
+    const file = upload.elements.video.files[0];
+    if (!file) return;
+    const button = upload.querySelector("button");
+    const progress = upload.querySelector("progress");
+    const status = document.getElementById("upload-status");
+    const url = new URL(upload.action);
+    url.search = new URLSearchParams({ kind: kind.value, group: group.value, name: file.name });
+    button.disabled = true;
+    progress.value = 0;
+    progress.hidden = false;
+    status.hidden = false;
+    status.textContent = "正在上传…";
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Film-CSRF", upload.dataset.csrf);
+    xhr.responseType = "json";
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) progress.value = 100 * event.loaded / event.total;
+    };
+    xhr.onloadend = () => {
+      if (xhr.status === 200 && xhr.response?.url) {
+        location.assign(xhr.response.url);
+      } else {
+        status.textContent = xhr.response?.error || (xhr.status === 403 ? "页面已过期，请刷新后重试。" : "上传失败，请重试。");
+        button.disabled = false;
+        progress.hidden = true;
+      }
+    };
+    xhr.send(file);
+  });
+}

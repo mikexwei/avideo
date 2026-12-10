@@ -1,6 +1,6 @@
 # 片库
 
-片库是一个独立的 Flask 站点，通过 `8001` 端口提供电影和剧集的浏览、搜索和播放。它在打开目录页面时只读扫描 `/Volumes/8TB/categorized` 和 `/Volumes/8TB/Series`。新增或移走片源后刷新页面即可。运行数据保存在 `data/film_library/`，包含独立的 SQLite 元数据和字幕缓存。
+片库是一个独立的 Flask 站点，通过 `8001` 端口提供电影和剧集的浏览、搜索和播放。电影页把同系列作品放在合集里，搜索依然可以找到单部电影。片库会扫描 `/Volumes/8TB/categorized` 和 `/Volumes/8TB/Series`。新增或移走片源后刷新页面即可。运行数据保存在 `data/film_library/`，包含独立的 SQLite 元数据和字幕缓存。
 
 ## 启停
 
@@ -16,9 +16,17 @@
 
 电影和剧集共用播放器。浏览器能解码的片源可直接播放和拖动进度，网页播放进度保存在当前浏览器。其他格式可以在 macOS 用 IINA 播放，也可以复制流地址到外部播放器。浏览器字幕用 FFmpeg 和 FFprobe 将文本轨转换为 WebVTT。ASS 的样式和图像字幕可用外部播放器查看。外挂字幕可以从播放页下载后在 IINA 中打开。
 
+## Dashboard
+
+在运行片库的 Mac 上打开 [Dashboard](http://127.0.0.1:8001/dashboard)，可以上传文件、查看待刮削或已忽略的作品。电影可选填合集名，剧集需要填写对应的剧名目录。也可以从作品详情进入「管理作品」重新刮削资料或移除作品。
+
+移动到回收目录时，片库会在原媒体库下的 `.film-library-trash` 中保留视频及其相对路径。恢复时把视频移回原路径。字幕和封面仍留在原目录。
+
 ## 同步 TMDB
 
-申请 [TMDB API Read Access Token](https://developer.themoviedb.org/docs/authentication-application)，在当前 shell 中把它设为 `FILM_LIBRARY_TMDB_TOKEN`。同步命令会读取该变量。网页进程和仓库均无需保存令牌。
+刮削会读取 `~/.ssh/tmdb.api.key` 里的 [TMDB API Read Access Token](https://developer.themoviedb.org/docs/authentication-application)。也可以通过 `FILM_LIBRARY_TMDB_TOKEN` 指定令牌，优先于文件。Dashboard 和命令行共用这套设置。
+
+只有数字片名的电影会跳过自动刮削，并列在 Dashboard 的「已忽略刮削」中。确认片名并重命名文件后，可重新刮削。
 
 ```sh
 .venv/bin/python -m film_library.metadata

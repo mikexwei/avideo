@@ -55,6 +55,10 @@ class Work:
         return self.metadata.get('title') or self.title
 
     @property
+    def skip_scrape(self):
+        return self.kind == 'movie' and self.title.strip().isdecimal() and not self.original
+
+    @property
     def seasons(self):
         return sorted({season for season, _ in self.episodes}, key=lambda season: (season == 0, season))
 
@@ -130,7 +134,7 @@ def movie_sources(root):
                 artwork = poster(images, path, path.parent) if len(folder_mains) == 1 else None
                 works[key] = Work(identifier(f'movie/{path.parent}/{key[1] or path.stem}/{year}'),
                                   'movie', title, original, year, match[0].lower() if match else '',
-                                  collection, artwork, {(1, 1): []})
+                                  collection or franchise(title), artwork, {(1, 1): []})
             tracks = [s for s in subs if s.parent == path.parent and
                       (len(folder_mains) == 1 or normalized(s.stem).startswith(normalized(path.stem)))]
             works[key].episodes[(1, 1)].append(Source(path, tracks))
@@ -139,6 +143,16 @@ def movie_sources(root):
             work.extras = [Source(p, []) for p in videos if is_extra(p)
                            and not any('sample' in part.casefold() for part in p.parts[1:-1])]
         yield from works.values()
+
+
+def franchise(title):
+    families = (
+        ('速度与激情', r'^速度与激情'), ('谍影重重', r'^谍影重重'),
+        ('生化危机', r'^生化危机'), ('无间道', r'^无间道'),
+        ('倩女幽魂', r'^倩女幽魂'), ('大话西游', r'^大话西游'),
+        ('蝙蝠侠：黑暗骑士三部曲', r'^蝙蝠侠[123]'), ('笑傲江湖', r'^笑傲江湖'),
+    )
+    return next((name for name, pattern in families if re.search(pattern, title)), '')
 
 
 def episode_number(path):

@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block title %}管理 {{ work.name }} · 片库{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('dashboard') }}">← Dashboard</a>
+<div class="page-heading">
+  <h1>{{ work.name }}</h1>
+  <a href="{{ url_for('title', work_id=work.id) }}">查看作品 →</a>
+</div>
+{% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+<section class="manage-panel">
+  <h2>刮削资料</h2>
+  {% if work.skip_scrape %}
+  <p class="notice">片名只有数字，已跳过刮削。请确认片名并重命名文件。</p>
+  {% else %}
+  <form method="post" action="{{ url_for('scrape', work_id=work.id) }}">
+    <input type="hidden" name="csrf" value="{{ admin_token }}">
+    <label>TMDB 编号（选填）
+      <input name="tmdb_id" type="text" inputmode="numeric" pattern="[0-9]{1,12}" placeholder="{{ work.metadata.tmdb_id or '自动匹配' }}">
+    </label>
+    <button type="submit">{{ '重新刮削' if work.metadata else '刮削' }}</button>
+  </form>
+  {% endif %}
+</section>
+<section class="manage-panel">
+  <h2>删除作品</h2>
+  <p class="minor">视频会移到媒体盘上的隐藏回收目录，供手动恢复。字幕和海报文件仍保留。</p>
+  <details class="file-list">
+    <summary>查看将移动的 {{ files|length }} 个视频</summary>
+    <ul class="manage-list">
+      {% for file in files %}<li>{{ file }}</li>{% endfor %}
+    </ul>
+  </details>
+  <form class="delete-form" method="post" action="{{ url_for('delete_work', work_id=work.id) }}">
+    <input type="hidden" name="csrf" value="{{ admin_token }}">
+    <label><input type="checkbox" name="confirm" value="yes" required> 确认将此作品移到回收目录</label>
+    <button type="submit" class="danger">移到回收目录</button>
+  </form>
+</section>
+{% endblock %}
