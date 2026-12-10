@@ -34,6 +34,11 @@ def normalized(value):
 class Source:
     path: Path
     subtitles: list[Path]
+    saved_asset: str = ''
+
+    @property
+    def asset(self):
+        return self.saved_asset or identifier(self.path.as_posix())
 
 
 @dataclass
@@ -53,6 +58,10 @@ class Work:
     @property
     def name(self):
         return self.metadata.get('title') or self.title
+
+    @property
+    def numbered_name(self):
+        return numbered_title(self.name, self.collection_name, self.metadata.get('collection_number'))
 
     @property
     def collection_name(self):
@@ -116,7 +125,7 @@ def poster(images, video, folder):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def movie_sources(root):
+def movie_sources(root, locations):
     groups = defaultdict(list)
     for path in files(root):
         groups[path.parts[0]].append(path)
@@ -133,6 +142,7 @@ def movie_sources(root):
         mains = [p for p in videos if not is_extra(p)]
         works = {}
         for path in mains:
+            location = locations.get(path.as_posix())
             folder_mains = [p for p in mains if p.parent == path.parent]
             use_folder = len(folder_mains) == 1 and path.parent.name not in ('周星驰', '') and not path.parent.name.startswith('(')
             name = path.parent.name if use_folder else path.stem
@@ -140,19 +150,20 @@ def movie_sources(root):
             if use_folder and not year:
                 _, _, year = movie_name(path.stem)
             match = IMDB.search(f'{name} {path.stem}')
-            key = (path.parent, normalized(title), year)
+            work_id = location[0] if location else identifier(f'movie/{path.parent}/{normalized(title) or path.stem}/{year}')
+            key = path.parent, work_id
             if key not in works:
-                artwork = poster(images, path, path.parent) if len(folder_mains) == 1 else None
-                works[key] = Work(identifier(f'movie/{path.parent}/{key[1] or path.stem}/{year}'),
+                artwork = poster(images, path, path.parent) if len(folder_mains) == 1 or location else None
+                works[key] = Work(work_id,
                                   'movie', title, original, year, match[0].lower() if match else '',
-                                  collection or franchise(title), artwork, {(1, 1): []})
+                                  location[2] if location else (collection or franchise(title)), artwork, {(1, 1): []})
             tracks = [s for s in subs if s.parent == path.parent and
                       (len(folder_mains) == 1 or normalized(s.stem).startswith(normalized(path.stem)))]
-            works[key].episodes[(1, 1)].append(Source(path, tracks))
-        if len(works) == 1:
-            work = next(iter(works.values()))
-            work.extras = [Source(p, []) for p in videos if is_extra(p)
-                           and not any('sample' in part.casefold() for part in p.parts[1:-1])]
+            works[key].episodes[(1, 1)].append(Source(path, tracks, location[1] if location else ''))
+        for (parent, _), work in works.items():
+            work.extras = [Source(p, []) for p in videos if is_extra(p) and
+                           (len(works) == 1 or p.is_relative_to(parent / 'Extras')) and
+                           not any('sample' in part.casefold() for part in p.parts[1:-1])]
         yield from works.values()
 
 
@@ -164,6 +175,15 @@ def franchise(title):
         ('蝙蝠侠：黑暗骑士三部曲', r'^蝙蝠侠[123]'), ('笑傲江湖', r'^笑傲江湖'),
     )
     return next((name for name, pattern in families if re.search(pattern, title)), '')
+
+
+def numbered_title(title, collection, number):
+    if not number:
+        return title
+    base = re.sub(r'\s*[（(]系列[）)]$', '', collection)
+    if base:
+        title = re.sub(rf'^{re.escape(base)}\s*[\dⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*[：:]\s*', base, title)
+    return f'{number:02d}.{title}'
 
 
 def episode_number(path):
@@ -225,5 +245,5 @@ def series_sources(root):
             yield work
 
 
-def scan(roots):
-    return {work.id: work for work in (*movie_sources(roots['movie']), *series_sources(roots['series']))}
+def scan(roots, locations=None):
+    return {work.id: work for work in (*movie_sources(roots['movie'], locations or {}), *series_sources(roots['series']))}

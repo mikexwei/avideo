@@ -51,4 +51,15 @@
 
 用 `--refresh` 更新已缓存的数据。同步资料后，可点击作品详情里的演员，查看片库中他参演的作品。
 
-旧缓存可以用 `.venv/bin/python -m film_library.metadata --collections` 补齐 TMDB 合集 ID。这条命令只补齐合集字段。
+片库优先使用 TMDB 的中国大陆译名，并比较大陆、台湾和香港的地区默认海报。无法区分中文地区版本时，会使用可用的原版、英文或无字海报。
+
+合集页按 TMDB 的上映日期编号，并列出硬盘里缺失的已上映电影。刮削成功的电影以官方片名命名，系列电影放在各自的系列目录内。视频关联的字幕和花絮也会移动。续播记录及已有媒体链接会保留。可用 `--metadata-only` 只更新资料。
+
+旧缓存可以用 `.venv/bin/python -m film_library.metadata --collections` 更新 TMDB 合集和成员。要整理已有片源，可先预览文件变更，再加 `--apply` 执行：
+
+```sh
+.venv/bin/python -m film_library.organize
+.venv/bin/python -m film_library.organize --apply
+```
+
+移动清单记录在 `data/film_library/organize-journal.jsonl`。

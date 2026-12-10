@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
@@ -16,8 +17,9 @@ from flask import Flask, Response, abort, g, jsonify, redirect, render_template,
 from itsdangerous import BadSignature, URLSafeSerializer
 
 from . import DATA, ROOTS
-from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, scan
-from .metadata import database, enrich, read_token, sync_work
+from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, numbered_title
+from .metadata import collection_members, database, enrich, read_token, scan_library, sync_work
+from .organize import organize_work
 
 app = Flask(__name__)
 ADMIN_TOKEN = secrets.token_urlsafe(32)
@@ -34,6 +36,11 @@ def media_path(kind, name, extensions):
             or relative.suffix.lower() not in extensions):
         abort(404)
     path = root / relative
+    if kind == 'movie' and not path.exists():
+        with database() as db:
+            alias = db.execute('SELECT path FROM movie_alias WHERE old_path=?', (relative.as_posix(),)).fetchone()
+        if alias:
+            path = root / alias[0]
     if path.resolve() != path or not path.is_file():
         abort(404)
     return path
@@ -41,7 +48,7 @@ def media_path(kind, name, extensions):
 
 def catalogue():
     if 'works' not in g:
-        g.works = scan(ROOTS)
+        g.works = scan_library()
         enrich(g.works)
     return g.works
 
@@ -54,6 +61,8 @@ def lookup(work_id):
 
 
 def art_url(work):
+    if work.metadata.get('poster_locale') and work.metadata.get('poster'):
+        return url_for('cached_poster', work_id=work.id, v=work.metadata.get('poster_version') or work.metadata['poster_locale'])
     if work.poster:
         return url_for('artwork', kind=work.kind, name=work.poster)
     if work.metadata.get('poster'):
@@ -86,7 +95,7 @@ def playback_time(seconds):
 
 
 def recent_playback(works, limit=4):
-    sources = {(work.id, identifier(source.path.as_posix())): (work, key, index, source)
+    sources = {(work.id, source.asset): (work, key, index, source)
                for work in works.values() for key, variants in work.episodes.items()
                for index, source in enumerate(variants)}
     seen = set()
@@ -124,11 +133,12 @@ def iina_position():
     kind = request.args.get('kind', '')
     name = request.args.get('name', '')
     path = media_path(kind, name, VIDEO).relative_to(ROOTS[kind])
-    work = next((work for work in catalogue().values() if work.kind == kind and any(
-        source.path == path for variants in work.episodes.values() for source in variants)), None)
-    if not work:
+    match = next(((work, source) for work in catalogue().values() if work.kind == kind
+                  for variants in work.episodes.values() for source in variants if source.path == path), None)
+    if not match:
         abort(404)
-    asset = identifier(path.as_posix())
+    work, source = match
+    asset = source.asset
     start = saved_start(work.id, asset)
     response = jsonify(token=PLAYBACK_TOKENS.dumps((work.id, asset)), seconds=start,
                        report=url_for('save_position'))
@@ -181,7 +191,7 @@ def import_positions():
             continue
         variants = next((items for key, items in work.episodes.items() if f'{key[0]}-{key[1]}' == episode), [])
         if source < len(variants):
-            asset = identifier(variants[source].path.as_posix())
+            asset = variants[source].asset
             imported.append((work.id, asset, seconds, 0, 0, len(payload) - index))
     with database() as db:
         db.executemany('INSERT OR IGNORE INTO playback_position VALUES (?, ?, ?, ?, ?, ?)', imported)
@@ -240,7 +250,8 @@ def browse(kind=None):
     if collection:
         results = [work for work in results if work.collection_key == collection or
                    work.collection == collection or work.collection_name == collection]
-        results.sort(key=lambda work: (work.metadata.get('year') or work.year or '9999', normalized(work.title)))
+        results.sort(key=lambda work: (work.metadata.get('collection_number') or 9999,
+                                      work.metadata.get('year') or work.year or '9999', normalized(work.title)))
     if query:
         needle = normalized(query)
         results = [work for work in results if needle and any(needle in normalized(value) for value in
@@ -250,6 +261,15 @@ def browse(kind=None):
         'movie': '电影', 'series': '剧集', None: '搜索',
     }[kind]
     groups = []
+    missing = None
+    if kind == 'movie' and collection.startswith('tmdb-') and collection in by_collection:
+        members = collection_members(int(collection.removeprefix('tmdb-')))
+        if members is not None:
+            available = {work.metadata.get('tmdb_id') for work in movies}
+            today = date.today().isoformat()
+            missing = [(numbered_title(member['title'], heading, number), member['date'])
+                       for number, member in enumerate(members, 1)
+                       if member['id'] not in available and member['date'] <= today]
     if kind == 'movie' and not collection and not query:
         for key, name in collections:
             titles = by_collection.get(key, [])
@@ -260,7 +280,7 @@ def browse(kind=None):
         results = [work for work in results if work.id not in grouped]
     return render_template('browse.html', heading=heading, results=results, kind=kind, groups=groups,
                            collections=collections if kind == 'movie' else [], collection=collection,
-                           query=query, offline=offline, total=len(movies) if groups else len(results))
+                           query=query, offline=offline, total=len(movies) if groups else len(results), missing=missing)
 
 
 @app.get('/actor/<int:person_id>')
@@ -311,7 +331,15 @@ def scrape(work_id):
         return redirect(url_for('manage', work_id=work.id, message='无法读取 TMDB 令牌。'), code=303)
     with requests.Session() as session:
         session.headers['Authorization'] = f'Bearer {token}'
-        _, message, _ = sync_work(session, work, int(raw_id) if raw_id else None)
+        status, message, _ = sync_work(session, work, int(raw_id) if raw_id else None)
+    if status == 'updated' and work.kind == 'movie':
+        try:
+            with MEDIA_WRITE_LOCK:
+                moved = organize_work(work)
+            if moved:
+                message += f'，已整理 {moved} 个文件'
+        except (OSError, ValueError) as exc:
+            message += f'，文件未整理：{exc}'
     return redirect(url_for('manage', work_id=work.id, message=message), code=303)
 
 
@@ -427,7 +455,7 @@ def player(work, key, sources, extra_title=None):
     if not sources or not 0 <= source_index < len(sources):
         abort(404)
     source = sources[source_index]
-    asset = identifier(source.path.as_posix())
+    asset = source.asset
     start = None if extra_title else saved_start(work.id, asset)
     keys = [item for season in work.seasons for item in work.episodes if item[0] == season]
     position = keys.index(key)

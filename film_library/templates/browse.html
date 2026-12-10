@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from 'resume.html' import resume_cards %}
 {% block title %}{{ heading ~ ' · ' if heading else '' }}片库{% endblock %}
-{% macro cards(works) %}
+{% macro cards(works, numbered=false) %}
 <div class="cards">
   {% for work in works %}
   <a class="card" href="{{ url_for('title', work_id=work.id) }}">
@@ -9,7 +9,7 @@
       <span aria-hidden="true">{{ work.name }}</span>
       {% if art_url(work) %}<img src="{{ art_url(work) }}" alt="" loading="lazy">{% endif %}
     </div>
-    <strong>{{ work.name }}</strong>
+    <strong>{{ work.numbered_name if numbered else work.name }}</strong>
     <span class="minor">
       {% if work.kind == 'series' %}{{ work.seasons|reject('equalto', 0)|list|length }} 季{% else %}{{ work.metadata.year or work.year or '电影' }}{% endif %}
       {% if work.collection_name %} · {{ work.collection_name }}{% endif %}
@@ -78,7 +78,17 @@
 {% endif %}
 {% if results %}
   {% if groups %}<div class="section-heading standalone"><h2>其他电影</h2></div>{% endif %}
-  {{ cards(results) }}
+  {{ cards(results, numbered=collection and collection.startswith('tmdb-')) }}
 {% elif not groups and request.endpoint in ('search', 'movies', 'series') %}<p class="notice">没有符合条件的作品。</p>{% endif %}
+{% if missing is defined and missing is not none %}
+<section>
+  <div class="section-heading"><h2>缺失电影（{{ missing|length }}）</h2></div>
+  {% if missing %}
+  <ul class="manage-list">
+    {% for name, release in missing %}<li><span>{{ name }}</span><span class="minor">{{ release[:4] }}</span></li>{% endfor %}
+  </ul>
+  {% else %}<p class="minor">片库已有这个合集的所有已上映电影。</p>{% endif %}
+</section>
+{% endif %}
 {% endif %}
 {% endblock %}

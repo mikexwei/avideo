@@ -12,6 +12,7 @@
   {% if work.skip_scrape %}
   <p class="notice">片名只有数字，已跳过刮削。请确认片名并重命名文件。</p>
   {% else %}
+  {% if work.kind == 'movie' %}<p class="minor">刮削成功后，影片和关联字幕会按官方简体片名整理。系列作品会移到对应的系列目录。</p>{% endif %}
   <form method="post" action="{{ url_for('scrape', work_id=work.id) }}">
     <input type="hidden" name="csrf" value="{{ admin_token }}">
     <label>TMDB 编号（选填）
