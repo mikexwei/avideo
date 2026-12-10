@@ -236,17 +236,22 @@ def browse(kind=None):
                                resume=recent_playback(catalogue(), limit=6), offline=offline, movie_count=len(movies))
     results = movies if kind == 'movie' else series if kind == 'series' else works
     by_collection = defaultdict(list)
-    local_collections = defaultdict(set)
+    local_collections = defaultdict(list)
     for work in movies:
         if work.collection_key:
             by_collection[work.collection_key].append(work)
         if work.collection:
-            local_collections[work.collection].add(work.collection_key)
-    labels = {key: titles[0].collection_name for key, titles in by_collection.items()}
-    for name, keys in local_collections.items():
-        if len(keys) > 1:
-            labels.setdefault(name, name)
-    collections = sorted(labels.items(), key=lambda item: (normalized(item[1]), item[0]))
+            local_collections[work.collection].append(work)
+    labels = {key: titles[0].collection_name for key, titles in by_collection.items()
+              if titles[0].metadata.get('collection_id')}
+    series_labels = defaultdict(list)
+    for key, label in labels.items():
+        series_labels[normalized(label).removesuffix('系列')].append(key)
+    aliases = {name: keys[0] for name in local_collections
+               if len(keys := series_labels.get(normalized(name).removesuffix('系列'), [])) == 1}
+    local_filters = sorted((name for name in local_collections if name not in aliases), key=normalized)
+    if kind == 'movie' and collection in aliases:
+        return redirect(url_for('movies', collection=aliases[collection], q=query or None))
     if collection:
         results = [work for work in results if work.collection_key == collection or
                    work.collection == collection or work.collection_name == collection]
@@ -262,7 +267,10 @@ def browse(kind=None):
     }[kind]
     groups = []
     missing = None
+    related = []
     if kind == 'movie' and collection.startswith('tmdb-') and collection in by_collection:
+        related = [work for name, titles in local_collections.items() if aliases.get(name) == collection
+                   for work in titles if work.collection_key != collection]
         members = collection_members(int(collection.removeprefix('tmdb-')))
         if members is not None:
             available = {work.metadata.get('tmdb_id') for work in movies}
@@ -271,16 +279,16 @@ def browse(kind=None):
                        for number, member in enumerate(members, 1)
                        if member['id'] not in available and member['date'] <= today]
     if kind == 'movie' and not collection and not query:
-        for key, name in collections:
-            titles = by_collection.get(key, [])
-            if titles and (len(titles) > 1 or titles[0].metadata.get('collection_id')):
-                cover = next((work for work in titles if art_url(work)), titles[0])
-                groups.append((key, name, titles, cover))
+        for key, name in sorted(labels.items(), key=lambda item: normalized(item[1])):
+            titles = by_collection[key]
+            cover = next((work for work in titles if art_url(work)), titles[0])
+            groups.append((key, name, titles, cover))
         grouped = {work.id for _, _, titles, _ in groups for work in titles}
         results = [work for work in results if work.id not in grouped]
     return render_template('browse.html', heading=heading, results=results, kind=kind, groups=groups,
-                           collections=collections if kind == 'movie' else [], collection=collection,
-                           query=query, offline=offline, total=len(movies) if groups else len(results), missing=missing)
+                           local_filters=local_filters if kind == 'movie' else [], movie_page=kind == 'movie',
+                           collection=collection, query=query, offline=offline,
+                           total=len(movies) if groups else len(results), missing=missing, related=related)
 
 
 @app.get('/actor/<int:person_id>')

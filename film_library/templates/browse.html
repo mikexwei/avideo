@@ -52,17 +52,17 @@
   <h1>{{ heading }}</h1>
   {% if results or groups %}<p class="minor">{{ total|default(results|length) }} 部作品</p>{% endif %}
 </div>
-{% if collections %}
-<nav class="chips" aria-label="电影合集">
-  <a href="{{ url_for('movies') }}" {% if not collection %}aria-current="page"{% endif %}>全部电影</a>
-  {% for key, name in collections %}
-  <a href="{{ url_for('movies', collection=key) }}" {% if collection == key %}aria-current="page"{% endif %}>{{ name }}</a>
-  {% endfor %}
+{% if movie_page and collection %}
+<a class="back" href="{{ url_for('movies') }}">← 全部电影</a>
+{% elif local_filters %}
+<div class="section-heading"><h2>本地选集</h2></div>
+<nav class="chips" aria-label="本地选集">
+  {% for name in local_filters %}<a href="{{ url_for('movies', collection=name) }}">{{ name }}</a>{% endfor %}
 </nav>
 {% endif %}
 {% if groups %}
 <section>
-  <div class="section-heading"><h2>电影合集</h2></div>
+  <div class="section-heading"><h2>电影系列</h2></div>
   <div class="cards">
   {% for key, name, titles, cover in groups %}
     <a class="card" href="{{ url_for('movies', collection=key) }}">
@@ -84,10 +84,17 @@
 <section>
   <div class="section-heading"><h2>缺失电影（{{ missing|length }}）</h2></div>
   {% if missing %}
+  {% if related|selectattr('metadata', 'equalto', {})|list %}<p class="minor">缺片按已确认的 TMDB 编号统计。原目录里尚未匹配的片源列在下方。</p>{% endif %}
   <ul class="manage-list">
     {% for name, release in missing %}<li><span>{{ name }}</span><span class="minor">{{ release[:4] }}</span></li>{% endfor %}
   </ul>
   {% else %}<p class="minor">片库已有这个合集的所有已上映电影。</p>{% endif %}
+</section>
+{% endif %}
+{% if related %}
+<section>
+  <div class="section-heading"><h2>同一原目录的其他电影</h2></div>
+  {{ cards(related) }}
 </section>
 {% endif %}
 {% endif %}
