@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='library.css') }}">
   <script src="{{ url_for('static', filename='library.js') }}" defer></script>
 </head>
-<body>
+<body data-import-progress="{{ url_for('import_positions') }}">
   <a class="skip" href="#main">跳到内容</a>
   <header class="top">
     <div class="shell top-inner">

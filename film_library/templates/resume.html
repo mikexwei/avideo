@@ -1,0 +1,15 @@
+{% macro resume_cards(entries) %}
+<div class="resume-grid">
+  {% for entry in entries %}
+  <article class="resume-card">
+    {% if art_url(entry.work) %}<img src="{{ art_url(entry.work) }}" alt="" loading="lazy">{% endif %}
+    <div>
+      <a class="resume-title" href="{{ entry.url }}"><strong>{{ entry.work.name }}</strong></a>
+      <small>{{ entry.label }} · {{ '已看完' if entry.finished else playback_time(entry.seconds) }}{% if entry.duration and not entry.finished %} / {{ playback_time(entry.duration) }}{% endif %}</small>
+      {% if entry.duration %}<progress value="{{ entry.seconds }}" max="{{ entry.duration }}" aria-label="播放进度"></progress>{% endif %}
+      <a class="resume-direct" href="{{ entry.direct }}" target="_blank" rel="noopener">打开直链</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endmacro %}

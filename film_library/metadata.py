@@ -25,6 +25,11 @@ def database():
             db.execute('''CREATE TABLE IF NOT EXISTS scrape_issue (
                 work_id TEXT PRIMARY KEY, message TEXT NOT NULL
             )''')
+            db.execute('''CREATE TABLE IF NOT EXISTS playback_position (
+                work_id TEXT NOT NULL, asset TEXT NOT NULL, seconds REAL NOT NULL,
+                duration REAL NOT NULL, finished INTEGER NOT NULL, updated_ns INTEGER NOT NULL,
+                PRIMARY KEY (work_id, asset)
+            )''')
             yield db
     finally:
         db.close()

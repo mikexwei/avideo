@@ -1,5 +1,6 @@
 """Independent playback and catalogue management for the film library."""
 import json
+import math
 import secrets
 import shutil
 import subprocess
@@ -7,9 +8,11 @@ import tempfile
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
+from time import time_ns
 
 import requests
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file, url_for
+from itsdangerous import BadSignature, URLSafeSerializer
 
 from . import DATA, ROOTS
 from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, scan
@@ -17,6 +20,7 @@ from .metadata import database, enrich, read_token, sync_work
 
 app = Flask(__name__)
 ADMIN_TOKEN = secrets.token_urlsafe(32)
+PLAYBACK_TOKENS = URLSafeSerializer(ADMIN_TOKEN, salt='film-library-playback')
 MEDIA_WRITE_LOCK = Lock()
 TEXT_CODECS = {'subrip', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
 LANGUAGES = {'chi': '中文', 'zho': '中文', 'cmn': '中文', 'eng': '英语', 'jpn': '日语'}
@@ -56,8 +60,9 @@ def art_url(work):
     return ''
 
 
-def playback_url(work, key, source=0):
-    return url_for('play', work_id=work.id, season=key[0], episode=key[1], source=source or None)
+def playback_url(work, key, source=0, resume=False):
+    return url_for('play', work_id=work.id, season=key[0], episode=key[1], source=source or None,
+                   resume=1 if resume else None)
 
 
 def episode_label(work, key):
@@ -66,6 +71,96 @@ def episode_label(work, key):
     if key[0] == 0:
         return work.episodes[key][0].path.stem
     return f'第 {key[0]} 季 · 第 {key[1]} 集'
+
+
+def stream_url(work, source, seconds=0):
+    url = url_for('stream', kind=work.kind, name=source.path)
+    return f'{url}#t={seconds:.1f}' if seconds >= 1 else url
+
+
+def playback_time(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f'{hours}:{minutes:02d}:{seconds:02d}' if hours else f'{minutes}:{seconds:02d}'
+
+
+def recent_playback(works, limit=4):
+    sources = {(work.id, identifier(source.path.as_posix())): (work, key, index, source)
+               for work in works.values() for key, variants in work.episodes.items()
+               for index, source in enumerate(variants)}
+    seen = set()
+    entries = []
+    with database() as db:
+        rows = db.execute('SELECT work_id, asset, seconds, duration, finished FROM playback_position ORDER BY updated_ns DESC')
+        for work_id, asset, seconds, duration, finished in rows:
+            item = sources.get((work_id, asset))
+            if not item:
+                continue
+            work, key, index, source = item
+            if (work_id, key) in seen:
+                continue
+            seen.add((work_id, key))
+            entries.append(dict(work=work, label=episode_label(work, key), seconds=seconds,
+                                duration=duration, finished=finished,
+                                url=playback_url(work, key, index, resume=True),
+                                direct=stream_url(work, source, 0 if finished else seconds)))
+            if len(entries) == limit:
+                break
+    return entries
+
+
+def playback_json():
+    request.max_content_length = 16 * 1024
+    return request.get_json()
+
+
+def valid_seconds(value):
+    return type(value) in (int, float) and 0 <= value <= 7 * 86400 and math.isfinite(value)
+
+
+@app.post('/playback/position')
+def save_position():
+    payload = playback_json()
+    if not isinstance(payload, dict) or not isinstance(payload.get('token'), str):
+        abort(400)
+    try:
+        work_id, asset = PLAYBACK_TOKENS.loads(payload['token'])
+    except BadSignature:
+        abort(403)
+    seconds, duration, finished = (payload.get(key) for key in ('seconds', 'duration', 'finished'))
+    if not (valid_seconds(seconds) and valid_seconds(duration) and 0 < duration and seconds <= duration
+            and type(finished) is bool):
+        abort(400)
+    with database() as db:
+        db.execute('''INSERT INTO playback_position VALUES (?, ?, ?, ?, ?, ?)
+                      ON CONFLICT(work_id, asset) DO UPDATE SET seconds=excluded.seconds,
+                      duration=excluded.duration, finished=excluded.finished, updated_ns=excluded.updated_ns
+                      WHERE excluded.updated_ns >= playback_position.updated_ns''',
+                   (work_id, asset, duration if finished else seconds, duration, finished, time_ns()))
+    return '', 204
+
+
+@app.post('/playback/import')
+def import_positions():
+    payload = playback_json()
+    if not isinstance(payload, list) or len(payload) > 30:
+        abort(400)
+    works = catalogue()
+    imported = []
+    for index, entry in enumerate(payload):
+        if not isinstance(entry, dict) or not isinstance(entry.get('work'), str):
+            continue
+        work = works.get(entry['work'])
+        episode, source, seconds = (entry.get(key) for key in ('episode', 'source', 'seconds'))
+        if not work or type(source) is not int or source < 0 or not valid_seconds(seconds) or seconds < 2:
+            continue
+        variants = next((items for key, items in work.episodes.items() if f'{key[0]}-{key[1]}' == episode), [])
+        if source < len(variants):
+            asset = identifier(variants[source].path.as_posix())
+            imported.append((work.id, asset, seconds, 0, 0, len(payload) - index))
+    with database() as db:
+        db.executemany('INSERT OR IGNORE INTO playback_position VALUES (?, ?, ?, ?, ?, ?)', imported)
+    return '', 204
 
 
 def local_admin():
@@ -85,7 +180,7 @@ def protect_admin():
 
 
 app.jinja_env.globals.update(art_url=art_url, playback_url=playback_url, episode_label=episode_label,
-                             local_admin=local_admin, admin_token=ADMIN_TOKEN)
+                             local_admin=local_admin, admin_token=ADMIN_TOKEN, playback_time=playback_time)
 
 
 @app.get('/', endpoint='home')
@@ -101,16 +196,10 @@ def browse(kind=None):
     collections = sorted({work.collection for work in movies if work.collection})
     offline = [str(root) for root in ROOTS.values() if not root.is_dir()]
     if request.path == '/':
-        resume = {work.id: {'title': work.name, 'art': art_url(work),
-                            'episodes': {f'{key[0]}-{key[1]}': {
-                                'label': episode_label(work, key),
-                                'sources': [playback_url(work, key, i) for i in range(len(sources))],
-                            } for key, sources in work.episodes.items()}}
-                  for work in works}
         # Start with local artwork when available, then preserve catalogue order.
         featured = sorted(movies, key=lambda work: not bool(art_url(work)))[:6]
         return render_template('browse.html', home=True, movies=featured, series=series,
-                               resume=resume, offline=offline, movie_count=len(movies))
+                               resume=recent_playback(catalogue(), limit=6), offline=offline, movie_count=len(movies))
     results = movies if kind == 'movie' else series if kind == 'series' else works
     if collection:
         results = [work for work in results if work.collection == collection]
@@ -161,7 +250,7 @@ def dashboard():
     ignored = [work for work in works if work.skip_scrape]
     pending = [work for work in works if not work.skip_scrape and (not work.metadata or work.id in issues)]
     return render_template('dashboard.html', works=works, ignored=ignored, pending=pending, issues=issues,
-                           synced=sum(bool(work.metadata) for work in works))
+                           synced=sum(bool(work.metadata) for work in works), resume=recent_playback(catalogue()))
 
 
 @app.get('/dashboard/work/<work_id>')
@@ -271,7 +360,7 @@ def title(work_id):
         key = next((item for item in work.episodes if item[0] == season), None)
         if key is None:
             abort(404)
-    return render_template('detail.html', work=work, key=key)
+    return render_template('detail.html', work=work, key=key, resume=recent_playback({work.id: work}))
 
 
 @app.get('/title/<work_id>/<int:season>/<int:episode>')
@@ -294,14 +383,22 @@ def player(work, key, sources, extra_title=None):
     if not sources or not 0 <= source_index < len(sources):
         abort(404)
     source = sources[source_index]
+    asset = identifier(source.path.as_posix())
+    progress = None
+    if not extra_title:
+        with database() as db:
+            progress = db.execute('SELECT seconds, finished FROM playback_position WHERE work_id=? AND asset=?',
+                                  (work.id, asset)).fetchone()
+    start = (0 if progress[1] else progress[0]) if progress else None
     keys = [item for season in work.seasons for item in work.episodes if item[0] == season]
     position = keys.index(key)
     return render_template('detail.html', work=work, key=key, sources=sources, source=source,
                            source_index=source_index, extra_title=extra_title,
                            previous=keys[position - 1] if position else None,
                            following=keys[position + 1] if position + 1 < len(keys) else None,
-                           media_url=url_for('stream', kind=work.kind, name=source.path),
-                           asset=identifier(source.path.as_posix()))
+                           media_url=stream_url(work, source), direct_url=stream_url(work, source, start or 0),
+                           asset=asset, start=start,
+                           playback_token=None if extra_title else PLAYBACK_TOKENS.dumps((work.id, asset)))
 
 
 @app.get('/media/<kind>/<path:name>')

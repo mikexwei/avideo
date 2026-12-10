@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% from 'resume.html' import resume_cards %}
 {% block title %}{{ heading ~ ' · ' if heading else '' }}片库{% endblock %}
 {% macro cards(works) %}
 <div class="cards">
@@ -35,10 +36,9 @@
     {% endfor %}
   </div>
 </section>
-<section id="resume" hidden>
+<section id="resume" {% if not resume %}hidden{% endif %}>
   <div class="section-heading"><h2>继续观看</h2></div>
-  <div class="resume-grid" id="resume-list"></div>
-  <script type="application/json" id="resume-data">{{ resume|tojson }}</script>
+  {{ resume_cards(resume) }}
 </section>
 {% for label, works, endpoint in [('电影', movies, 'movies'), ('剧集', series, 'series')] if works %}
 <section>

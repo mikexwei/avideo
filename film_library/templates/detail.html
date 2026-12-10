@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% from 'resume.html' import resume_cards %}
 {% block title %}{{ work.name }} · 片库{% endblock %}
 {% block content %}
 <a class="back" href="{{ url_for('title', work_id=work.id) if source else url_for('movies' if work.kind == 'movie' else 'series') }}">
@@ -22,13 +23,15 @@
       <h2 class="episode-heading">{{ extra_title or episode_label(work, key) }}</h2>
       <video id="player" controls playsinline preload="metadata" src="{{ media_url }}"
              data-asset="{{ asset }}" data-embedded="{{ url_for('embedded_tracks', kind=work.kind, name=source.path) }}"
-             {% if not extra_title %}data-work="{{ work.id }}" data-episode="{{ key[0] }}-{{ key[1] }}" data-source="{{ source_index }}"{% endif %}
+             {% if playback_token %}data-work="{{ work.id }}" data-start="{{ start if start is not none else '' }}"
+             data-save="{{ url_for('save_position') }}" data-token="{{ playback_token }}"
+             {% if request.args.get('resume') == '1' %}data-resume{% endif %}{% endif %}
              aria-label="{{ work.name }} {{ extra_title or episode_label(work, key) }}"></video>
       <p class="notice" id="play-error" role="status" hidden>浏览器无法播放此片源，可以用 IINA 或复制播放链接。</p>
       <div class="actions playback-actions">
         <a class="button" id="iina" data-media="{{ media_url }}" href="{{ media_url }}">用 IINA 打开</a>
-        <a class="button" href="{{ media_url }}" target="_blank" rel="noopener">打开直链</a>
-        <button type="button" data-copy="{{ media_url }}">复制链接</button>
+        <a class="button" id="player-direct" href="{{ direct_url }}" target="_blank" rel="noopener">打开直链</a>
+        <button type="button" data-copy="{{ direct_url }}">复制链接</button>
         {% if not extra_title and work.kind == 'series' %}
           {% if previous %}<a class="button" href="{{ playback_url(work, previous) }}">← 上一集</a>{% endif %}
           {% if following %}<a class="button" href="{{ playback_url(work, following) }}">下一集 →</a>{% endif %}
@@ -62,8 +65,11 @@
     {% else %}
       <div class="actions">
         <a class="button primary" href="{{ playback_url(work, key) }}">▶ {{ '播放电影' if work.kind == 'movie' else ('播放 ' ~ episode_label(work, key)) }}</a>
-        <a class="button" id="work-resume" data-work="{{ work.id }}" hidden>继续观看</a>
       </div>
+      <section id="resume" {% if not resume %}hidden{% endif %}>
+        <h2>继续观看</h2>
+        {{ resume_cards(resume) }}
+      </section>
     {% endif %}
     {% if work.metadata.overview %}<p class="overview">{{ work.metadata.overview }}</p>{% endif %}
     {% if work.metadata.cast %}
@@ -105,9 +111,4 @@
     {% endif %}
   </aside>
 </div>
-{% if not source %}
-<script type="application/json" id="work-episodes">
-{ {% for episode, variants in work.episodes.items() %}{{ ('%d-%d'|format(episode[0], episode[1]))|tojson }}: [{% for variant in variants %}{{ playback_url(work, episode, loop.index0)|tojson }}{{ ',' if not loop.last }}{% endfor %}]{{ ',' if not loop.last }}{% endfor %} }
-</script>
-{% endif %}
 {% endblock %}

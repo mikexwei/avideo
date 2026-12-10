@@ -1,6 +1,5 @@
 "use strict";
 
-const progressKey = "film-library.recent";
 const read = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
   catch { return fallback; }
@@ -10,46 +9,25 @@ const write = (key, value) => {
   catch { /* Playback still works if browser storage is unavailable. */ }
 };
 
-const recent = document.getElementById("resume-data");
-if (recent) {
-  const works = JSON.parse(recent.textContent);
-  const list = document.getElementById("resume-list");
-  for (const entry of read(progressKey, [])) {
-    const work = works[entry.work];
-    const episode = work?.episodes[entry.episode];
-    const href = episode?.sources[entry.source];
-    if (!href) continue;
-    const card = document.createElement("a");
-    card.className = "resume-card";
-    card.href = href;
-    if (work.art) {
-      const art = document.createElement("img");
-      art.src = work.art;
-      art.alt = "";
-      card.append(art);
-    }
-    const text = document.createElement("span");
-    const title = document.createElement("strong");
-    title.textContent = work.title;
-    const subtitle = document.createElement("small");
-    subtitle.textContent = `${episode.label} · ${Math.floor(entry.seconds / 60)} 分 ${Math.floor(entry.seconds % 60)} 秒`;
-    text.append(title, subtitle);
-    card.append(text);
-    list.append(card);
-    if (list.children.length === 6) break;
-  }
-  document.getElementById("resume").hidden = !list.children.length;
+const legacyKey = "film-library.recent";
+const legacyProgress = read(legacyKey, []);
+const resumeSection = document.getElementById("resume");
+if (Array.isArray(legacyProgress) && legacyProgress.length) {
+  fetch(document.body.dataset.importProgress, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(legacyProgress.slice(0, 30)),
+    keepalive: true,
+  }).then(response => {
+    if (!response.ok) return;
+    write(legacyKey, []);
+    if (resumeSection) location.reload();
+  }).catch(() => { /* Retry the import when another page is opened. */ });
 }
-
-const resumeLink = document.getElementById("work-resume");
-if (resumeLink) {
-  const saved = read(progressKey, []).find(entry => entry.work === resumeLink.dataset.work);
-  const episodes = JSON.parse(document.getElementById("work-episodes").textContent);
-  const href = saved && episodes[saved.episode]?.[saved.source];
-  if (href) {
-    resumeLink.href = href;
-    resumeLink.hidden = false;
-  }
+if (resumeSection) {
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) location.reload();
+  });
 }
 
 for (const button of document.querySelectorAll("[data-copy]")) {
@@ -73,38 +51,67 @@ if (player) {
   player.addEventListener("error", () => { document.getElementById("play-error").hidden = false; });
   if (player.error) document.getElementById("play-error").hidden = false;
 
-  const { work, episode, source, asset } = player.dataset;
-  const assetKey = "film-library.position." + work + "." + asset;
+  const { work, asset, start, save: endpoint, token } = player.dataset;
   if (work) {
-    const restore = () => {
-      const seconds = read(assetKey, 0);
-      if (seconds > 0 && seconds < player.duration - 2) player.currentTime = seconds;
+    const assetKey = "film-library.position." + work + "." + asset;
+    const direct = document.getElementById("player-direct");
+    const copy = document.querySelector("[data-copy]");
+    let started = false;
+    let restoring = false;
+    let lastSave = 0;
+    let lastReport = "";
+    const directAt = seconds => {
+      const url = new URL(player.src);
+      url.hash = seconds >= 1 ? "t=" + seconds.toFixed(1) : "";
+      direct.href = copy.dataset.copy = url.href;
     };
-    if (player.readyState >= 1) restore();
-    else player.addEventListener("loadedmetadata", restore, { once: true });
-
-    let previousSave = 0;
+    const restore = () => {
+      const seconds = start === "" ? read(assetKey, 0) : Number(start);
+      if (seconds > 0 && seconds < player.duration - 1) {
+        restoring = true;
+        player.currentTime = seconds;
+        directAt(seconds);
+      }
+      if ("resume" in player.dataset) player.play().catch(() => {});
+    };
     const save = () => {
-      if (!Number.isFinite(player.duration) || player.currentTime < 2) return;
-      const latest = read(progressKey, []);
-      if (player.ended) {
-        write(assetKey, 0);
-        write(progressKey, latest.filter(entry => entry.work !== work ||
-          entry.episode !== episode || entry.source !== Number(source)));
+      if (!started || restoring || !Number.isFinite(player.duration) || player.duration <= 0) return;
+      const finished = player.ended;
+      const seconds = Math.min(player.currentTime, player.duration);
+      const body = JSON.stringify({ token, seconds, duration: player.duration, finished });
+      if (body === lastReport) return;
+      lastReport = body;
+      lastSave = Date.now();
+      write(assetKey, finished ? 0 : seconds);
+      directAt(finished ? 0 : seconds);
+      fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
+      }).then(response => {
+        if (!response.ok && body === lastReport) lastReport = "";
+      }).catch(() => {
+        if (body === lastReport) lastReport = "";
+      });
+    };
+
+    player.addEventListener("playing", () => { started = true; });
+    player.addEventListener("seeked", () => {
+      if (restoring) {
+        restoring = false;
         return;
       }
-      write(assetKey, player.currentTime);
-      write(progressKey, [{ work, episode, source: Number(source), seconds: player.currentTime },
-        ...latest.filter(entry => entry.work !== work)].slice(0, 30));
-      previousSave = Date.now();
-    };
+      if (player.currentTime > 0) started = true;
+      save();
+    });
     player.addEventListener("timeupdate", () => {
-      if (!player.paused && Date.now() - previousSave > 4000) save();
+      if (!player.paused && Date.now() - lastSave > 5000) save();
     });
     player.addEventListener("pause", save);
     player.addEventListener("ended", save);
-    player.addEventListener("seeked", save);
+    direct.addEventListener("click", save);
+    copy.addEventListener("click", save, { capture: true });
     window.addEventListener("pagehide", save);
+    if (player.readyState >= 1) restore();
+    else player.addEventListener("loadedmetadata", restore, { once: true });
   }
 
   const select = document.getElementById("subtitle");
