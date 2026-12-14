@@ -85,8 +85,9 @@ section { margin-top: 34px; }
 .back { margin: 10px 0; }
 .detail-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(225px, 29%); gap: clamp(16px, 4vw, 48px); }
 .detail-layout article, .detail-side { min-width: 0; }
-.detail-heading h1 { margin-bottom: 8px; overflow-wrap: anywhere; }
-.original { font-size: 1.1rem; }
+.detail-heading h1 { font-size: clamp(1.125rem, 2vw, 1.4375rem); line-height: 1.25; letter-spacing: normal; margin-bottom: 8px; overflow-wrap: anywhere; }
+.detail-layout h2 { font-size: 1.125rem; line-height: 1.35; }
+.detail-heading .original, .detail-heading .facts { font-size: .875rem; }
 .facts { color: var(--muted); margin: 12px 0 20px; gap: 14px; }
 .facts a { color: var(--accent); }
 .detail-side .art { max-width: 260px; }
@@ -96,7 +97,7 @@ section { margin-top: 34px; }
 .episode-panel .chips, .episode-grid { gap: 6px; }
 .episode-grid { display: flex; flex-wrap: wrap; }
 .episode-grid a { min-width: 44px; max-width: 100%; overflow-wrap: anywhere; }
-.episode-heading { color: var(--accent); overflow-wrap: anywhere; }
+.detail-layout .episode-heading { color: var(--accent); font-size: 1rem; overflow-wrap: anywhere; }
 video { display: block; width: 100%; max-height: 72vh; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; border: 1px solid var(--line); }
 .playback-actions, .track-actions { margin-top: 12px; }
 .track-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
