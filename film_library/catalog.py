@@ -87,10 +87,24 @@ class Work:
         return min(self.episodes, key=lambda key: (key[0] == 0, key[0], key[1]))
 
 
-def files(root):
+def directory_stamp(path):
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, info.st_ctime_ns
+
+
+def files(root, directories=None):
+    if directories is not None:
+        directories[root] = directory_stamp(root)
     for directory, folders, names in os.walk(root):
         parent = Path(directory)
         folders[:] = sorted(name for name in folders if not name.startswith('.') and not (parent / name).is_symlink())
+        if directories is not None:
+            for name in folders:
+                child = parent / name
+                directories[child] = directory_stamp(child)
         for name in sorted(names):
             path = parent / name
             if not name.startswith('.') and path.suffix.lower() in VIDEO.keys() | SUBTITLE | IMAGE and not path.is_symlink():
@@ -125,9 +139,9 @@ def poster(images, video, folder):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def movie_sources(root, locations):
+def movie_sources(root, locations, directories=None):
     groups = defaultdict(list)
-    for path in files(root):
+    for path in files(root, directories):
         groups[path.parts[0]].append(path)
     for top, paths in groups.items():
         collection = top.strip('()') if top.startswith('(') or top == '周星驰' else ''
@@ -206,9 +220,9 @@ def subtitle_number(path):
     return None
 
 
-def series_sources(root):
+def series_sources(root, directories=None):
     groups = defaultdict(list)
-    for path in files(root):
+    for path in files(root, directories):
         if len(path.parts) > 1:
             groups[path.parts[0]].append(path)
     for folder, paths in groups.items():
@@ -245,5 +259,6 @@ def series_sources(root):
             yield work
 
 
-def scan(roots, locations=None):
-    return {work.id: work for work in (*movie_sources(roots['movie'], locations or {}), *series_sources(roots['series']))}
+def scan(roots, locations=None, directories=None):
+    return {work.id: work for work in (*movie_sources(roots['movie'], locations or {}, directories),
+                                      *series_sources(roots['series'], directories))}

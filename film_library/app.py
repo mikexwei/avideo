@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
+from dataclasses import replace
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -17,9 +18,9 @@ from flask import Flask, Response, abort, g, jsonify, redirect, render_template,
 from itsdangerous import BadSignature, URLSafeSerializer
 
 from . import DATA, ROOTS
-from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, numbered_title
+from .catalog import IMAGE, SUBTITLE, VIDEO, directory_stamp, identifier, normalized, numbered_title, scan
 from .localization import simplified
-from .metadata import api, collection_members, database, enrich, read_token, scan_library, sync_work
+from .metadata import api, collection_members, database, enrich, movie_locations, read_token, sync_work
 from .organize import organize_work
 from .topics import add_entry, change_order, create_topic, movie_topics, read_topic, topic_list
 
@@ -27,6 +28,8 @@ app = Flask(__name__)
 ADMIN_TOKEN = secrets.token_urlsafe(32)
 PLAYBACK_TOKENS = URLSafeSerializer(ADMIN_TOKEN, salt='film-library-playback')
 MEDIA_WRITE_LOCK = Lock()
+CATALOGUE_LOCK = Lock()
+_catalogue_snapshot = None
 TEXT_CODECS = {'subrip', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
 LANGUAGES = {'chi': '中文', 'zho': '中文', 'cmn': '中文', 'eng': '英语', 'jpn': '日语'}
 
@@ -49,8 +52,18 @@ def media_path(kind, name, extensions):
 
 
 def catalogue():
+    global _catalogue_snapshot
     if 'works' not in g:
-        g.works = scan_library()
+        with CATALOGUE_LOCK:
+            locations = movie_locations()
+            if _catalogue_snapshot is None or _catalogue_snapshot[0] != locations or any(
+                    directory_stamp(path) != stamp for path, stamp in _catalogue_snapshot[1].items()):
+                directories = {}
+                works = scan(ROOTS, locations, directories)
+                _catalogue_snapshot = locations, directories, works
+            works = _catalogue_snapshot[2]
+        # Keep metadata mutations request-local while reusing the scanned paths.
+        g.works = {work_id: replace(work) for work_id, work in works.items()}
         enrich(g.works)
     return g.works
 

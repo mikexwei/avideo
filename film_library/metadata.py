@@ -57,11 +57,14 @@ def enrich(works):
                 work.metadata['collection_number'] = numbers.get(collection_id, {}).get(work.metadata.get('tmdb_id'))
 
 
-def scan_library():
+def movie_locations():
     with database() as db:
-        locations = {path: (work_id, asset, collection) for path, work_id, asset, collection in
-                     db.execute('SELECT path, work_id, asset, local_collection FROM movie_location')}
-    return scan(ROOTS, locations)
+        return {path: (work_id, asset, collection) for path, work_id, asset, collection in
+                db.execute('SELECT path, work_id, asset, local_collection FROM movie_location')}
+
+
+def scan_library():
+    return scan(ROOTS, movie_locations())
 
 
 def collection_members(collection_id):
