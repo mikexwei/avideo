@@ -6,25 +6,13 @@
   ← {{ viewing_topic.name if viewing_topic else ('返回作品' if source else ('电影' if work.kind == 'movie' else '剧集')) }}
 </a>
 <div class="detail-layout">
-  <article>
     <header class="detail-heading">
       <h1>{{ viewing_topic.title if viewing_topic else work.name }}</h1>
       {% set original = work.metadata.original or work.original %}
       {% if original and original != work.name %}<div class="original">{{ original }}</div>{% endif %}
-      <div class="facts">
-        {% if work.metadata.year or work.year %}<span>{{ work.metadata.year or work.year }}</span>{% endif %}
-        {% if work.collection_name %}<a href="{{ url_for('movies', collection=work.collection_key) }}">{{ work.collection_name }}</a>{% endif %}
-        {% if viewing_topic %}<a href="{{ url_for('topic_detail', slug=viewing_topic.slug) }}">{{ viewing_topic.name }} · {{ '%02d'|format(viewing_topic.number) }}</a>{% endif %}
-        {% for slug, name in memberships|default([]) if not viewing_topic or slug != viewing_topic.slug %}
-        <a href="{{ url_for('topic_detail', slug=slug) }}">{{ name }}</a>
-        {% endfor %}
-        {% if work.metadata.genres %}<span>{{ work.metadata.genres|join(' / ') }}</span>{% endif %}
-        {% if work.metadata.imdb or work.imdb %}<a href="https://www.imdb.com/title/{{ work.metadata.imdb or work.imdb }}/" target="_blank" rel="noopener">IMDb ↗</a>{% endif %}
-        {% if local_admin() and not source %}<a href="{{ url_for('manage', work_id=work.id) }}">管理作品</a>{% endif %}
-      </div>
     </header>
+  <div class="detail-media">
     {% if source %}
-      <h2 class="episode-heading">{{ extra_title or episode_label(work, key) }}</h2>
       <video id="player" controls playsinline preload="metadata" src="{{ media_url }}"
              data-asset="{{ asset }}" data-embedded="{{ url_for('embedded_tracks', kind=work.kind, name=source.path) }}"
              {% if playback_token %}data-work="{{ work.id }}" data-start="{{ start if start is not none else '' }}"
@@ -32,10 +20,24 @@
              {% if request.args.get('resume') == '1' %}data-resume{% endif %}{% endif %}
              aria-label="{{ work.name }} {{ extra_title or episode_label(work, key) }}"></video>
       <p class="notice" id="play-error" role="status" hidden>浏览器无法播放此片源，可以用 IINA 或复制播放链接。</p>
-      <div class="actions playback-actions">
-        <a class="button" data-click-token="{{ playback_token or '' }}" data-iina="{{ media_url }}" href="{{ media_url }}">用 IINA 打开</a>
+    {% else %}
+      {% set play_link = playback_url(work, key, resume=true, topic=viewing_topic.slug if viewing_topic else none) %}
+      {% set poster = art_url(work) %}
+      <a class="cover-stage" href="{{ play_link }}" aria-label="播放 {{ work.name }} {{ episode_label(work, key) }}">
+        {% if poster %}
+        <img class="cover-background" src="{{ poster }}" alt="">
+        <img class="cover-poster" src="{{ poster }}" alt="{{ work.name }} 海报">
+        {% endif %}
+        <span class="cover-play" aria-hidden="true"></span>
+      </a>
+    {% endif %}
+    <div class="actions playback-actions">
+      {% if not source %}<a class="button primary" href="{{ play_link }}">播放{{ '电影' if work.kind == 'movie' else '' }}</a>{% endif %}
+      {% if extra_title or work.kind == 'series' %}<strong class="episode-heading">{{ extra_title or episode_label(work, key) }}</strong>{% endif %}
+        <a class="button" data-click-token="{{ playback_token or '' }}" data-iina="{{ direct_url }}" href="{{ direct_url }}">用 IINA 打开</a>
         <a class="button" data-click-token="{{ playback_token or '' }}" id="player-direct" href="{{ direct_url }}" target="_blank" rel="noopener">打开直链</a>
         <button type="button" data-click-token="{{ playback_token or '' }}" data-copy="{{ direct_url }}">复制链接</button>
+      {% if source %}
         {% if viewing_topic and viewing_topic.following %}
           {% set next = viewing_topic.following %}
           <a class="button primary" href="{{ playback_url(next.work, next.work.first, resume=true, topic=viewing_topic.slug) }}">下一部 · {{ '%02d'|format(next.number) }}. {{ next.title }}</a>
@@ -44,7 +46,9 @@
           {% if previous %}<a class="button" href="{{ playback_url(work, previous) }}">← 上一集</a>{% endif %}
           {% if following %}<a class="button" href="{{ playback_url(work, following) }}">下一集 →</a>{% endif %}
         {% endif %}
-      </div>
+      {% endif %}
+    </div>
+    {% if source %}
       {% if viewing_topic and viewing_topic.skipped %}
       <p class="minor">{{ '下一部前有' if viewing_topic.following else '后面还有' }} {{ viewing_topic.skipped }} 部未收录。</p>
       {% endif %}
@@ -73,36 +77,6 @@
         {% endfor %}
       </details>
       {% endif %}
-    {% else %}
-      <div class="actions">
-        <a class="button primary" href="{{ playback_url(work, key, topic=viewing_topic.slug if viewing_topic else none) }}">▶ {{ '播放电影' if work.kind == 'movie' else ('播放 ' ~ episode_label(work, key)) }}</a>
-      </div>
-      <section id="resume" {% if not resume %}hidden{% endif %}>
-        <h2>继续观看</h2>
-        {{ resume_cards(resume) }}
-      </section>
-    {% endif %}
-    {% if work.metadata.overview %}<p class="overview">{{ work.metadata.overview }}</p>{% endif %}
-    {% if work.metadata.cast %}
-    <section class="cast">
-      <h2>演员</h2>
-      <div class="chips">
-        {% for person in work.metadata.cast %}
-        <a href="{{ url_for('actor', person_id=person.id) }}">{{ person.name }}{% if person.role %}<small>{{ person.role }}</small>{% endif %}</a>
-        {% endfor %}
-      </div>
-    </section>
-    {% endif %}
-    {% if work.extras %}
-    <details class="file-list">
-      <summary>花絮（{{ work.extras|length }}）</summary>
-      {% for item in work.extras %}<a href="{{ url_for('extra', work_id=work.id, index=loop.index0) }}">{{ item.path.stem }}</a>{% endfor %}
-    </details>
-    {% endif %}
-  </article>
-  <aside class="detail-side">
-    {% if not source and art_url(work) %}
-    <div class="art"><img src="{{ art_url(work) }}" alt="{{ work.name }} 海报" width="300" height="450"></div>
     {% endif %}
     {% if work.kind == 'series' %}
     <section class="episode-panel">
@@ -119,6 +93,46 @@
         {% endfor %}
       </div>
     </section>
+    {% endif %}
+
+    {% if not source %}
+    <section id="resume" {% if not resume %}hidden{% endif %}>
+      <h2>最近点击</h2>
+      {{ resume_cards(resume) }}
+    </section>
+    {% endif %}
+  </div>
+  <aside class="detail-info">
+    <div class="section-heading">
+      <h2>{{ '影片' if work.kind == 'movie' else '剧集' }}资料</h2>
+      {% if local_admin() and not source %}<a href="{{ url_for('manage', work_id=work.id) }}">管理作品</a>{% endif %}
+    </div>
+    <dl>
+      {% if work.metadata.year or work.year %}<dt>年份</dt><dd>{{ work.metadata.year or work.year }}</dd>{% endif %}
+      {% if work.metadata.genres %}<dt>类型</dt><dd>{{ work.metadata.genres|join(' / ') }}</dd>{% endif %}
+      {% if work.collection_name %}<dt>系列</dt><dd><a href="{{ url_for('movies', collection=work.collection_key) }}">{{ work.collection_name }}</a></dd>{% endif %}
+      {% if viewing_topic %}<dt>专题</dt><dd><a href="{{ url_for('topic_detail', slug=viewing_topic.slug) }}">{{ viewing_topic.name }} · {{ '%02d'|format(viewing_topic.number) }}</a></dd>{% endif %}
+      {% for slug, name in memberships|default([]) if not viewing_topic or slug != viewing_topic.slug %}
+      <dt>专题</dt><dd><a href="{{ url_for('topic_detail', slug=slug) }}">{{ name }}</a></dd>
+      {% endfor %}
+      {% if work.metadata.imdb or work.imdb %}<dt>外链</dt><dd><a href="https://www.imdb.com/title/{{ work.metadata.imdb or work.imdb }}/" target="_blank" rel="noopener">IMDb ↗</a></dd>{% endif %}
+    </dl>
+    {% if work.metadata.overview %}<p class="overview">{{ work.metadata.overview }}</p>{% endif %}
+    {% if work.metadata.cast %}
+    <details class="cast">
+      <summary>演员 <small>{{ work.metadata.cast|length }}</small></summary>
+      <div class="chips">
+        {% for person in work.metadata.cast %}
+        <a href="{{ url_for('actor', person_id=person.id) }}">{{ person.name }}{% if person.role %}<small>{{ person.role }}</small>{% endif %}</a>
+        {% endfor %}
+      </div>
+    </details>
+    {% endif %}
+    {% if work.extras %}
+    <details class="file-list">
+      <summary>花絮（{{ work.extras|length }}）</summary>
+      {% for item in work.extras %}<a href="{{ url_for('extra', work_id=work.id, index=loop.index0) }}">{{ item.path.stem }}</a>{% endfor %}
+    </details>
     {% endif %}
   </aside>
 </div>
