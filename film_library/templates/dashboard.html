@@ -7,7 +7,7 @@
 {% block content %}
 <div class="page-heading">
   <h1>Dashboard</h1>
-  <p class="minor">已同步 {{ synced }} 部 · 待处理 {{ pending|length }} 部 · 已忽略 {{ ignored|length }} 部</p>
+  <p class="minor">已同步 {{ synced }} 部 · 待处理 {{ pending|length }} 部</p>
   <a class="button" href="{{ url_for('topics_index') }}">管理专题</a>
 </div>
 <section class="manage-panel" id="resume">
@@ -37,20 +37,11 @@
   </form>
 </section>
 <section class="manage-panel">
-  <h2>已忽略刮削</h2>
-  {% if ignored %}
-  <p class="minor">这些电影的片名只有数字。请确认片名并重命名文件，再重新刮削。</p>
-  <ul class="manage-list">
-    {% for work in ignored %}<li>{{ work_link(work) }}<span class="minor">{{ work.episodes[work.first][0].path }}</span></li>{% endfor %}
-  </ul>
-  {% else %}<p class="minor">暂无已忽略的电影。</p>{% endif %}
-</section>
-<section class="manage-panel">
   <h2>待处理作品</h2>
   {% if pending %}
   <ul class="manage-list">
     {% for work in pending %}
-    <li>{{ work_link(work) }}<span class="minor">{{ issues.get(work.id, '尚未同步或需要确认匹配') }}</span></li>
+    <li>{{ work_link(work) }}<span class="minor">{{ issues.get(work.id, '片名只有数字，请指定 TMDB 编号后刮削' if work.skip_scrape else '尚未同步或需要确认匹配') }}</span></li>
     {% endfor %}
   </ul>
   {% else %}<p class="minor">暂无待处理作品。</p>{% endif %}

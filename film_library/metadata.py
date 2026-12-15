@@ -56,7 +56,7 @@ def enrich(works):
         numbers = {collection_id: {member['id']: number for number, member in enumerate(json.loads(members), 1)}
                    for collection_id, members in db.execute('SELECT id, members FROM tmdb_collection')}
         for work_id, details in db.execute('SELECT work_id, details FROM metadata'):
-            if work_id in works and not works[work_id].skip_scrape:
+            if work_id in works:
                 work = works[work_id]
                 work.metadata = json.loads(details)
                 collection_id = work.metadata.get('collection_id')
@@ -215,8 +215,11 @@ def fetch(session, work, tmdb_id):
 
 
 def sync_work(session, work, tmdb_id=None):
-    if work.skip_scrape:
-        return 'ignored', '片名只有数字，请确认片名并重命名文件。', None
+    if work.skip_scrape and not tmdb_id:
+        message = '片名只有数字，请指定 TMDB 编号后刮削。'
+        with database() as db:
+            db.execute('INSERT OR REPLACE INTO scrape_issue VALUES (?, ?)', (work.id, message))
+        return 'pending', message, None
     try:
         tmdb_id = tmdb_id or work.metadata.get('tmdb_id') or match(session, work)
         if tmdb_id:

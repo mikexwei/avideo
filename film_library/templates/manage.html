@@ -10,17 +10,16 @@
 <section class="manage-panel">
   <h2>刮削资料</h2>
   {% if work.skip_scrape %}
-  <p class="notice">片名只有数字，已跳过刮削。请确认片名并重命名文件。</p>
-  {% else %}
+  <p class="notice">片名只有数字，请填写 TMDB 编号。刮削成功后会自动按官方片名整理文件。</p>
+  {% endif %}
   {% if work.kind == 'movie' %}<p class="minor">刮削成功后，影片和关联字幕会按官方简体片名整理。系列作品会移到对应的系列目录。</p>{% endif %}
   <form method="post" action="{{ url_for('scrape', work_id=work.id) }}">
     <input type="hidden" name="csrf" value="{{ admin_token }}">
-    <label>TMDB 编号（选填）
-      <input name="tmdb_id" type="text" inputmode="numeric" pattern="[0-9]{1,12}" placeholder="{{ work.metadata.tmdb_id or '自动匹配' }}">
+    <label>TMDB 编号（{{ '必填' if work.skip_scrape else '选填' }}）
+      <input name="tmdb_id" {% if work.skip_scrape %}required{% endif %} type="text" inputmode="numeric" pattern="[0-9]{1,12}" placeholder="{{ work.metadata.tmdb_id or '自动匹配' }}">
     </label>
     <button type="submit">{{ '重新刮削' if work.metadata else '刮削' }}</button>
   </form>
-  {% endif %}
 </section>
 <section class="manage-panel">
   <h2>删除作品</h2>

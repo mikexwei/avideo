@@ -361,9 +361,8 @@ def dashboard():
     works = sorted(catalogue().values(), key=lambda work: normalized(work.name))
     with database() as db:
         issues = dict(db.execute('SELECT work_id, message FROM scrape_issue'))
-    ignored = [work for work in works if work.skip_scrape]
-    pending = [work for work in works if not work.skip_scrape and (not work.metadata or work.id in issues)]
-    return render_template('dashboard.html', works=works, ignored=ignored, pending=pending, issues=issues,
+    pending = [work for work in works if not work.metadata or work.id in issues]
+    return render_template('dashboard.html', works=works, pending=pending, issues=issues,
                            synced=sum(bool(work.metadata) for work in works), resume=recent_playback(catalogue()))
 
 
@@ -478,8 +477,6 @@ def manage(work_id):
 @app.post('/dashboard/work/<work_id>/scrape')
 def scrape(work_id):
     work = lookup(work_id)
-    if work.skip_scrape:
-        return redirect(url_for('manage', work_id=work.id, message='片名只有数字，已跳过刮削。'), code=303)
     raw_id = request.form.get('tmdb_id', '').strip()
     if raw_id and (not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id) > 12 or int(raw_id) < 1):
         abort(400, '请输入有效的 TMDB 数字编号。')

@@ -76,7 +76,7 @@ class Work:
 
     @property
     def skip_scrape(self):
-        return self.kind == 'movie' and self.title.strip().isdecimal() and not self.original
+        return self.kind == 'movie' and self.title.strip().isdecimal() and not self.original and not self.metadata.get('tmdb_id')
 
     @property
     def seasons(self):
