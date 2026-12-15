@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
-from dataclasses import replace
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -18,9 +17,9 @@ from flask import Flask, Response, abort, g, jsonify, redirect, render_template,
 from itsdangerous import BadSignature, URLSafeSerializer
 
 from . import DATA, ROOTS
-from .catalog import IMAGE, SUBTITLE, VIDEO, directory_stamp, identifier, normalized, numbered_title, scan
+from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, numbered_title
 from .localization import simplified
-from .metadata import api, collection_members, database, enrich, movie_locations, read_token, sync_work
+from .metadata import api, collection_members, database, enrich, read_catalogue, refresh_catalogue, read_token, sync_work
 from .organize import organize_work
 from .topics import add_entry, change_order, create_topic, movie_topics, read_topic, topic_list
 
@@ -29,7 +28,6 @@ ADMIN_TOKEN = secrets.token_urlsafe(32)
 PLAYBACK_TOKENS = URLSafeSerializer(ADMIN_TOKEN, salt='film-library-playback')
 MEDIA_WRITE_LOCK = Lock()
 CATALOGUE_LOCK = Lock()
-_catalogue_snapshot = None
 TEXT_CODECS = {'subrip', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
 LANGUAGES = {'chi': '中文', 'zho': '中文', 'cmn': '中文', 'eng': '英语', 'jpn': '日语'}
 
@@ -52,20 +50,26 @@ def media_path(kind, name, extensions):
 
 
 def catalogue():
-    global _catalogue_snapshot
     if 'works' not in g:
         with CATALOGUE_LOCK:
-            locations = movie_locations()
-            if _catalogue_snapshot is None or _catalogue_snapshot[0] != locations or any(
-                    directory_stamp(path) != stamp for path, stamp in _catalogue_snapshot[1].items()):
-                directories = {}
-                works = scan(ROOTS, locations, directories)
-                _catalogue_snapshot = locations, directories, works
-            works = _catalogue_snapshot[2]
-        # Keep metadata mutations request-local while reusing the scanned paths.
-        g.works = {work_id: replace(work) for work_id, work in works.items()}
+            g.works = read_catalogue()
         enrich(g.works)
     return g.works
+
+
+def rescan_catalogue():
+    with CATALOGUE_LOCK:
+        refresh_catalogue()
+    g.pop('works', None)
+
+
+@app.post('/dashboard/scan')
+def scan_catalogue():
+    with MEDIA_WRITE_LOCK:
+        if not all(root.is_dir() for root in ROOTS.values()):
+            abort(503, '媒体盘不可用，请连接后再扫描。')
+        rescan_catalogue()
+    return redirect(url_for('dashboard'), code=303)
 
 
 def lookup(work_id):
@@ -116,8 +120,11 @@ def recent_playback(works, limit=4):
     seen = set()
     entries = []
     with database() as db:
-        rows = db.execute('SELECT work_id, asset, seconds, duration, finished FROM playback_position ORDER BY updated_ns DESC')
-        for work_id, asset, seconds, duration, finished in rows:
+        rows = db.execute('''SELECT c.work_id, c.asset, COALESCE(p.seconds, 0), COALESCE(p.duration, 0),
+                             COALESCE(p.finished, 0), c.action
+                             FROM recent_click c LEFT JOIN playback_position p
+                             ON p.work_id=c.work_id AND p.asset=c.asset ORDER BY c.updated_ns DESC''')
+        for work_id, asset, seconds, duration, finished, action in rows:
             item = sources.get((work_id, asset))
             if not item:
                 continue
@@ -126,12 +133,39 @@ def recent_playback(works, limit=4):
                 continue
             seen.add((work_id, key))
             entries.append(dict(work=work, label=episode_label(work, key), seconds=seconds,
-                                duration=duration, finished=finished,
+                                duration=duration, finished=finished, action=action,
                                 url=playback_url(work, key, index, resume=True),
-                                direct=stream_url(work, source, 0 if finished else seconds)))
+                                direct=stream_url(work, source, 0 if finished else seconds),
+                                token=PLAYBACK_TOKENS.dumps((work.id, source.asset))))
             if len(entries) == limit:
                 break
     return entries
+
+
+def record_click(work_id, asset, action):
+    with database() as db:
+        db.execute('''INSERT INTO recent_click VALUES (?, ?, ?, ?)
+                      ON CONFLICT(work_id, asset) DO UPDATE SET action=excluded.action,
+                      updated_ns=excluded.updated_ns''', (work_id, asset, action, time_ns()))
+
+
+@app.post('/playback/click')
+def click():
+    payload = playback_json()
+    if not isinstance(payload, dict) or not isinstance(payload.get('token'), str):
+        abort(400)
+    try:
+        work_id, asset = PLAYBACK_TOKENS.loads(payload['token'])
+    except BadSignature:
+        abort(403)
+    action = payload.get('action')
+    if action not in ('直连', '复制链接', 'IINA'):
+        abort(400)
+    work = lookup(work_id)
+    if not any(source.asset == asset for sources in work.episodes.values() for source in sources):
+        abort(404)
+    record_click(work_id, asset, action)
+    return '', 204
 
 
 def playback_json():
@@ -243,7 +277,7 @@ def browse(kind=None):
     works = sorted(catalogue().values(), key=lambda work: (normalized(work.name), work.id))
     movies = [w for w in works if w.kind == 'movie']
     series = [w for w in works if w.kind == 'series']
-    offline = [str(root) for root in ROOTS.values() if not root.is_dir()]
+    offline = []
     if request.path == '/':
         # Start with local artwork when available, then preserve catalogue order.
         featured = sorted(movies, key=lambda work: not bool(art_url(work)))[:6]
@@ -463,6 +497,7 @@ def scrape(work_id):
                 message += f'，已整理 {moved} 个文件'
         except (OSError, ValueError) as exc:
             message += f'，文件未整理：{exc}'
+    rescan_catalogue()
     return redirect(url_for('manage', work_id=work.id, message=message), code=303)
 
 
@@ -504,10 +539,27 @@ def upload():
                 temporary.rename(destination)
     except OSError:
         return jsonify(error='无法将视频保存到 8TB，请检查权限或剩余空间。'), 507
+    rescan_catalogue()
     relative = destination.relative_to(root)
     work = next((work for work in catalogue().values() if work.kind == kind and any(source.path == relative
                  for sources in work.episodes.values() for source in sources)), None)
-    return jsonify(url=url_for('manage', work_id=work.id) if work else url_for('dashboard'))
+    message = '上传完成。'
+    if work:
+        token = read_token()
+        if token:
+            with requests.Session() as session:
+                session.headers['Authorization'] = f'Bearer {token}'
+                status, message, _ = sync_work(session, work)
+            if status == 'updated' and work.kind == 'movie':
+                try:
+                    with MEDIA_WRITE_LOCK:
+                        organize_work(work)
+                except (OSError, ValueError) as exc:
+                    message += f'，文件整理需要处理：{exc}'
+        else:
+            message += '无法读取 TMDB 令牌，请在详情中重试刮削。'
+        rescan_catalogue()
+    return jsonify(url=url_for('manage', work_id=work.id, message=message) if work else url_for('dashboard'))
 
 
 @app.post('/dashboard/work/<work_id>/delete')
@@ -536,6 +588,7 @@ def delete_work(work_id):
             for path, destination in reversed(moved):
                 destination.rename(path)
             abort(507, '无法移动片源，请检查硬盘。')
+    rescan_catalogue()
     return redirect(url_for('dashboard'), code=303)
 
 
@@ -548,6 +601,7 @@ def title(work_id):
         key = next((item for item in work.episodes if item[0] == season), None)
         if key is None:
             abort(404)
+    record_click(work.id, work.episodes[key][0].asset, '详情页')
     return render_template('detail.html', work=work, key=key, resume=recent_playback({work.id: work}),
                            memberships=movie_topics(work), viewing_topic=topic_playback(work))
 
@@ -580,6 +634,8 @@ def player(work, key, sources, extra_title=None):
         abort(404)
     source = sources[source_index]
     asset = source.asset
+    if not extra_title:
+        record_click(work.id, asset, '播放页')
     start = None if extra_title else saved_start(work.id, asset)
     keys = [item for season in work.seasons for item in work.episodes if item[0] == season]
     position = keys.index(key)

@@ -10,7 +10,7 @@ from pathlib import Path
 import requests
 
 from . import DATA, ROOTS
-from .catalog import normalized, scan
+from .catalog import Source, Work, normalized, scan
 from .localization import mainland_poster, simplified
 
 
@@ -40,6 +40,12 @@ def database():
                 duration REAL NOT NULL, finished INTEGER NOT NULL, updated_ns INTEGER NOT NULL,
                 PRIMARY KEY (work_id, asset)
             )''')
+            db.execute('CREATE TABLE IF NOT EXISTS catalogue (work_id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS catalogue_state (id INTEGER PRIMARY KEY CHECK(id=1))')
+            db.execute('''CREATE TABLE IF NOT EXISTS recent_click (
+                work_id TEXT NOT NULL, asset TEXT NOT NULL, action TEXT NOT NULL, updated_ns INTEGER NOT NULL,
+                PRIMARY KEY (work_id, asset)
+            )''')
             yield db
     finally:
         db.close()
@@ -65,6 +71,47 @@ def movie_locations():
 
 def scan_library():
     return scan(ROOTS, movie_locations())
+
+
+def refresh_catalogue():
+    works = scan_library()
+    rows = []
+    for work in works.values():
+        payload = {name: getattr(work, name) for name in
+                   ('id', 'kind', 'title', 'original', 'year', 'imdb', 'collection', 'poster')}
+        def source_data(source):
+            return dict(path=str(source.path), subtitles=[str(path) for path in source.subtitles],
+                        saved_asset=source.saved_asset)
+        payload['episodes'] = [[*key, [source_data(source) for source in sources]]
+                               for key, sources in work.episodes.items()]
+        payload['extras'] = [source_data(source) for source in work.extras]
+        rows.append((work.id, json.dumps(payload, ensure_ascii=False, default=str)))
+    with database() as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('DELETE FROM catalogue')
+        db.executemany('INSERT INTO catalogue VALUES (?, ?)', rows)
+        db.execute('INSERT OR IGNORE INTO catalogue_state VALUES (1)')
+    return works
+
+
+def read_catalogue():
+    with database() as db:
+        initialized = db.execute('SELECT 1 FROM catalogue_state').fetchone()
+        rows = db.execute('SELECT payload FROM catalogue').fetchall()
+    if not initialized:
+        return refresh_catalogue()
+    works = {}
+    def source_value(value):
+        return Source(Path(value['path']), [Path(path) for path in value['subtitles']], value['saved_asset'])
+    for (payload,) in rows:
+        value = json.loads(payload)
+        value['poster'] = Path(value['poster']) if value['poster'] else None
+        value['episodes'] = {(season, episode): [source_value(source) for source in sources]
+                             for season, episode, sources in value['episodes']}
+        value['extras'] = [source_value(source) for source in value['extras']]
+        work = Work(**value)
+        works[work.id] = work
+    return works
 
 
 def collection_members(collection_id):

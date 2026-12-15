@@ -185,6 +185,7 @@ if (upload) {
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) progress.value = 100 * event.loaded / event.total;
     };
+    xhr.upload.onload = () => { status.textContent = "上传完成，正在获取 TMDB 资料并整理文件…"; };
     xhr.onloadend = () => {
       if (xhr.status === 200 && xhr.response?.url) {
         location.assign(xhr.response.url);
@@ -195,5 +196,20 @@ if (upload) {
       }
     };
     xhr.send(file);
+  });
+}
+
+
+for (const control of document.querySelectorAll("[data-click-token]")) {
+  control.addEventListener("click", () => {
+    if (!control.dataset.clickToken) return;
+    const action = control.hasAttribute("data-iina") ? "IINA"
+      : control.hasAttribute("data-copy") ? "复制链接" : "直连";
+    fetch("/playback/click", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: control.dataset.clickToken, action }),
+      keepalive: true,
+    }).catch(() => {});
   });
 }
