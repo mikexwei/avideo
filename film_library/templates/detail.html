@@ -5,12 +5,14 @@
 <a class="back" href="{{ url_for('topic_detail', slug=viewing_topic.slug) if viewing_topic else (url_for('title', work_id=work.id) if source else url_for('movies' if work.kind == 'movie' else 'series')) }}">
   ← {{ viewing_topic.name if viewing_topic else ('返回作品' if source else ('电影' if work.kind == 'movie' else '剧集')) }}
 </a>
-<div class="detail-layout">
-    <header class="detail-heading">
+{% if not source %}{% set poster = art_url(work) %}{% endif %}
+<div class="detail-layout{% if not source %} work-summary{% if poster %} with-poster{% endif %}{% endif %}">
+  <header class="detail-heading">
+      {% if local_admin() and not source %}<a class="manage-work" href="{{ url_for('manage', work_id=work.id) }}">管理作品</a>{% endif %}
       <h1>{{ viewing_topic.title if viewing_topic else work.name }}</h1>
       {% set original = work.metadata.original or work.original %}
       {% if original and original != work.name %}<div class="original">{{ original }}</div>{% endif %}
-    </header>
+  </header>
   <div class="detail-media">
     {% if source %}
       <video id="player" controls playsinline preload="metadata" src="{{ media_url }}"
@@ -22,14 +24,11 @@
       <p class="notice" id="play-error" role="status" hidden>浏览器无法播放此片源，可以用 IINA 或复制播放链接。</p>
     {% else %}
       {% set play_link = playback_url(work, key, resume=true, topic=viewing_topic.slug if viewing_topic else none) %}
-      {% set poster = art_url(work) %}
+      {% if poster %}
       <a class="cover-stage" href="{{ play_link }}" aria-label="播放 {{ work.name }} {{ episode_label(work, key) }}">
-        {% if poster %}
-        <img class="cover-background" src="{{ poster }}" alt="">
-        <img class="cover-poster" src="{{ poster }}" alt="{{ work.name }} 海报">
-        {% endif %}
-        <span class="cover-play" aria-hidden="true"></span>
+        <img src="{{ poster }}" alt="{{ work.name }} 海报" width="300" height="450">
       </a>
+      {% endif %}
     {% endif %}
     <div class="actions playback-actions">
       {% if not source %}<a class="button primary" href="{{ play_link }}">播放{{ '电影' if work.kind == 'movie' else '' }}</a>{% endif %}
@@ -103,10 +102,7 @@
     {% endif %}
   </div>
   <aside class="detail-info">
-    <div class="section-heading">
-      <h2>{{ '影片' if work.kind == 'movie' else '剧集' }}资料</h2>
-      {% if local_admin() and not source %}<a href="{{ url_for('manage', work_id=work.id) }}">管理作品</a>{% endif %}
-    </div>
+    {% if source %}<h2>{{ '影片' if work.kind == 'movie' else '剧集' }}资料</h2>{% endif %}
     <dl>
       {% if work.metadata.year or work.year %}<dt>年份</dt><dd>{{ work.metadata.year or work.year }}</dd>{% endif %}
       {% if work.metadata.genres %}<dt>类型</dt><dd>{{ work.metadata.genres|join(' / ') }}</dd>{% endif %}
@@ -117,6 +113,7 @@
       {% endfor %}
       {% if work.metadata.imdb or work.imdb %}<dt>外链</dt><dd><a href="https://www.imdb.com/title/{{ work.metadata.imdb or work.imdb }}/" target="_blank" rel="noopener">IMDb ↗</a></dd>{% endif %}
     </dl>
+    <div class="detail-description">
     {% if work.metadata.overview %}<p class="overview">{{ work.metadata.overview }}</p>{% endif %}
     {% if work.metadata.cast %}
     <details class="cast">
@@ -134,6 +131,7 @@
       {% for item in work.extras %}<a href="{{ url_for('extra', work_id=work.id, index=loop.index0) }}">{{ item.path.stem }}</a>{% endfor %}
     </details>
     {% endif %}
+    </div>
   </aside>
 </div>
 {% endblock %}
