@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from core.scrape_queue import QueueStore
 from core.series_catalog import migrate as migrate_series
 
+BROWSER_CONTROL_KINDS = ('login_status', 'open_login')
 BROWSER_TIMEZONE = ZoneInfo('America/Los_Angeles')
 
 
@@ -156,12 +157,13 @@ class RuntimeStore(QueueStore):
             conn.execute('INSERT INTO admin_history(created_at,action,target,details_json) VALUES (?,?,?,?)',
                          (time.time(), action, target, json.dumps(details or {}, ensure_ascii=False)))
 
-    def claim_workflow(self, owner):
+    def claim_workflow(self, owner, *, control_only=False):
         with self.connect(write=True) as conn:
             row = conn.execute("""SELECT * FROM scrape_tasks WHERE status='PENDING'
                 AND kind NOT IN ('ltx','ltx_preview') AND deleted=0 AND cancel_requested=0 AND paused=0 AND next_run_at<=?
+                AND (?=0 OR kind IN (?,?))
                 ORDER BY CASE WHEN kind='javdb_listing_detail' THEN 2 WHEN kind='javdb_listing' THEN 0 ELSE 1 END,
-                    forced DESC,priority DESC,queued_at,id LIMIT 1""", (time.time(),)).fetchone()
+                    forced DESC,priority DESC,queued_at,id LIMIT 1""", (time.time(), int(control_only), *BROWSER_CONTROL_KINDS)).fetchone()
             if row is None:
                 return None
             execution = row['execution_id'] or uuid.uuid4().hex
@@ -206,7 +208,7 @@ class RuntimeStore(QueueStore):
                 WHERE c.service=? AND c.status='PENDING' AND c.next_run_at<=? AND c.cancel_requested=0
                 AND c.kind IN ({placeholders})
                 AND t.execution_id=c.execution_id AND t.status='WAITING' AND t.cancel_requested=0 AND t.deleted=0 AND t.paused=0
-                AND (?=0 OR c.kind IN ('login_status','open_login'))
+                AND (?=0 OR c.kind IN (?,?))
                 AND (c.service<>'browser' OR c.kind IN ('login_status','open_login','javdb_listing') OR NOT EXISTS (
                     SELECT 1 FROM scrape_tasks listing WHERE listing.kind='javdb_listing'
                     AND (listing.status IN ('PENDING','RUNNING') OR
@@ -219,7 +221,7 @@ class RuntimeStore(QueueStore):
                 ORDER BY CASE WHEN c.service<>'browser' THEN 2
                     WHEN c.kind IN ('login_status','open_login') THEN 0 WHEN c.kind='javdb_listing' THEN 1
                     WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 2 END,
-                    c.priority DESC,c.created_at,c.id LIMIT 1''', (service, now, *kinds, int(control_only), now)).fetchone()
+                    c.priority DESC,c.created_at,c.id LIMIT 1''', (service, now, *kinds, int(control_only), *BROWSER_CONTROL_KINDS, now)).fetchone()
             if row is None:
                 return None
             conn.execute("UPDATE dependency_commands SET status='RUNNING',owner=?,attempt=attempt+1,started_at=? WHERE id=?",

@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from core import javdb_listing, series_catalog, workflows
+from core.browser_queue import BROWSER_CONTROL_KINDS
 from core.browser_service import BrowserService
 from core.scrape_queue import StoredJob
 from core.task_policy import TargetChanged, is_special_code, matches_video_snapshot, snapshot
@@ -480,21 +481,20 @@ class Consumer:
                     self.store.publish(command, 'FAILED', error=str(exc))
                 del self.futures[future]
         self.recover_uploads()
-        if self.store.service('consumer')['paused']:
-            return False
-        if time.monotonic() >= self.next_listing_schedule_check:
+        paused = self.store.service('consumer')['paused']
+        if not paused and time.monotonic() >= self.next_listing_schedule_check:
             self.next_listing_schedule_check = time.monotonic() + 15
             self.migrate_listing_details()
             javdb_listing.schedule_due(self.store)
-        progressed = self.store.consume_result(kinds=RESULT_KINDS)
-        if len(self.futures) < 2:
+        progressed = self.store.consume_result(kinds=BROWSER_CONTROL_KINDS if paused else RESULT_KINDS)
+        if not paused and len(self.futures) < 2:
             command = self.store.claim_command('dependency', self.owner, kinds=DEPENDENCY_KINDS)
             if command is None and not any(job['service'] == 'subtitle' for job in self.futures.values()):
                 command = self.store.claim_command('subtitle', self.owner, kinds=SUBTITLE_KINDS)
             if command:
                 self.futures[self.pool.submit(execute_dependency, command)] = command
                 progressed = True
-        task = self.store.claim_workflow(self.owner)
+        task = self.store.claim_workflow(self.owner, control_only=paused)
         if task:
             self.store.service('consumer', current_id=task['id'], state='processing')
             try:

@@ -620,14 +620,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(reopened.claim_workflow('test'))
 
     def test_paused_consumer_does_not_advance_saved_browser_result(self):
-        task_id, _ = self.dispatch()
+        task_id, _ = self.dispatch('video', 'RBD-001')
         self.store.service('consumer', paused=1)
         self.service.tick()
         self.consumer.tick()
         self.assertEqual(self.store.get(task_id)['status'], 'WAITING')
         self.store.service('consumer', paused=0)
         self.consumer.tick()
-        self.assertEqual(self.store.get(task_id)['status'], 'DONE')
+        self.assertEqual(json.loads(self.store.get(task_id)['checkpoint_json'])['phase'], 'assets')
+
+    def test_open_login_completes_while_both_services_are_paused(self):
+        self.store.service('consumer', paused=1)
+        self.store.service('browser', paused=1)
+        self.browser.open_login.return_value = True
+        regular = self.task('video', 'RBD-001')
+        login = self.task('open_login')
+        self.assertTrue(self.consumer.tick())
+        self.assertTrue(self.service.tick())
+        self.assertTrue(self.consumer.tick())
+        self.browser.open_login.assert_called_once()
+        self.assertEqual(self.store.get(login)['status'], 'DONE')
+        self.assertEqual(self.store.get(regular)['status'], 'PENDING')
+        self.assertTrue(self.store.service('consumer')['paused'])
+        self.assertTrue(self.store.service('browser')['paused'])
 
     def test_recent_scrape_progress_lists_uploads_and_individual_batch_results(self):
         now = time.time()
