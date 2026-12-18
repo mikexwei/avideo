@@ -23,8 +23,15 @@
         <input name="q" type="search" aria-label="搜索作品或演员" placeholder="搜索电影、剧集、演员" value="{{ query|default('') }}" required>
         <button type="submit">搜索</button>
       </form>
+      <button class="entry-logo" type="button" aria-label="入口" data-entry-open><span aria-hidden="true"></span></button>
     </div>
   </header>
+  <dialog class="entry-dialog" data-entry-dialog>
+    <form data-entry-form action="{{ url_for('avideo_entry') }}">
+      <input name="code" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="数字" required>
+      <p class="entry-error" role="status"></p>
+    </form>
+  </dialog>
   <main id="main" class="shell">{% block content %}{% endblock %}</main>
   <footer class="shell footer"><a href="{{ url_for('about') }}">关于片库</a></footer>
 </body>

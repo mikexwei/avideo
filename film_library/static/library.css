@@ -40,6 +40,13 @@ nav, .actions, .chips, .facts { display: flex; align-items: center; flex-wrap: w
 .search { margin-left: auto; display: flex; gap: 8px; }
 .search input, select { min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); padding: 7px 12px; }
 .search input::placeholder { color: var(--muted); }
+.entry-logo { min-height: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; opacity: .45; }
+.entry-logo span { width: 12px; height: 12px; border: 2px solid var(--muted); border-radius: 50%; }
+.entry-logo:hover { opacity: 1; }
+.entry-dialog { padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
+.entry-dialog::backdrop { background: rgb(0 0 0 / .6); }
+.entry-dialog input { width: 160px; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); padding: 7px 12px; text-align: center; letter-spacing: .3em; }
+.entry-error { min-height: 1.2em; margin: 8px 0 0; color: var(--muted); font-size: .85rem; text-align: center; }
 .button, button { display: inline-flex; align-items: center; gap: 10px; justify-content: center; min-height: 44px; padding: 8px 15px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--text); }
 .button:hover, button:hover { border-color: var(--accent); color: var(--accent); }
 .button.primary { background: var(--accent); color: var(--dark); border-color: var(--accent); font-weight: 750; }

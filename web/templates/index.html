@@ -930,6 +930,15 @@
             <div class="actions"><button class="primary" type="submit" form="settings" id="save" disabled>保存设置</button></div>
             <p class="hint">单位为秒，新参数从下一次访问生效。</p>
           </article>
+          <article class="card">
+            <div class="card-top"><span class="pill amber">入口</span></div>
+            <h3>片库入口数字</h3>
+            <form id="entry-code-form" class="settings">
+              <label>数字 <input id="entry-code" name="code" inputmode="numeric" pattern="[0-9]+" maxlength="32" autocomplete="off" required></label>
+            </form>
+            <div class="actions"><button class="primary" type="submit" form="entry-code-form">保存数字</button></div>
+            <p class="hint">在片库右上角输入此数字进入 AVideo。</p>
+          </article>
         </div>
       </section>
 

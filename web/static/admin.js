@@ -407,6 +407,12 @@ function mountAdmin(root) {
     const values = Object.fromEntries([...new FormData(element('settings'))].map(([key, value]) => [key, Number(value)]));
     action(element('save'), () => api('/api/admin/browser/settings', 'PATCH', values));
   };
+  api('/api/admin/entry-code').then(data => { element('entry-code').value = data.code; }).catch(() => {});
+  element('entry-code-form').onsubmit = event => {
+    event.preventDefault();
+    action(event.submitter || root.querySelector('[form="entry-code-form"]'),
+      () => api('/api/admin/entry-code', 'PUT', {code: element('entry-code').value}));
+  };
   element('priority-form').onsubmit = event => {
     event.preventDefault();
     const taskId = event.currentTarget.dataset.task;

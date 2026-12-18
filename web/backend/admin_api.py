@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from flask import Blueprint, jsonify, redirect, request
 from core.browser_queue import BROWSER_TIMEZONE
-from core import javdb_listing
+from core import entry_gate, javdb_listing
 from core.series_catalog import (
     REPORT_VERSION, ReviewConflict, combine_review_groups, completed_report, normalize_input,
     publish as publish_series, report_units, validate_review_groups,
@@ -183,6 +183,15 @@ def register_admin_api(app):
                 reason = '等待浏览器服务恢复'
         return jsonify(**listing_summary(row), items=items[offset:offset + limit],
                        result_total=len(items), wait_reason=reason)
+
+    @api.route('/api/admin/entry-code', methods=['GET', 'PUT'])
+    def entry_code():
+        if not entry_gate.valid_session(request.cookies.get(entry_gate.COOKIE)):
+            return jsonify(error='not found'), 404
+        if request.method == 'PUT':
+            entry_gate.set_code((request.get_json(silent=True) or {}).get('code', ''))
+            return jsonify(code=entry_gate.code(), message='入口数字已保存')
+        return jsonify(code=entry_gate.code())
 
     @api.get('/api/admin/services')
     def services():

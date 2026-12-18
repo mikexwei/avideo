@@ -10,11 +10,11 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from flask import Flask, Response, jsonify, request, send_file, send_from_directory, url_for
+from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, url_for
 from werkzeug.utils import secure_filename
 
 from config import DB_PATH, MEDIA_LIBRARIES
-from core import subtitle_cache
+from core import entry_gate, subtitle_cache
 from core.task_policy import is_special_code
 from core.subtitle_policy import (
     NO_SUBTITLE, SUBTITLE_CLASSIFICATIONS, VERSION_SUFFIX,
@@ -1592,6 +1592,28 @@ def api_tag(tag_id: int):
 
 
 _TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), '..', 'templates')
+
+
+@app.before_request
+def hide_pages():
+    path = request.path
+    if path == '/enter' or path.startswith('/api/'):
+        return
+    if path.startswith('/static/') and not path.endswith('.html'):
+        return
+    if not entry_gate.valid_session(request.cookies.get(entry_gate.COOKIE)):
+        abort(404)
+
+
+@app.get('/enter')
+def enter():
+    session = entry_gate.session_from_token(request.args.get('token', ''))
+    if session is None:
+        abort(404)
+    response = redirect('/')
+    response.set_cookie(entry_gate.COOKIE, session, httponly=True, samesite='Lax')
+    return response
+
 
 @app.get('/', defaults={'path': ''})
 @app.get('/<path:path>')

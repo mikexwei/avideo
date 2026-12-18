@@ -10,11 +10,13 @@ from datetime import date
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
-from time import time_ns
+from time import monotonic, time_ns
 
 import requests
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file, url_for
 from itsdangerous import BadSignature, URLSafeSerializer
+
+from core import entry_gate
 
 from . import DATA, ROOTS
 from .catalog import IMAGE, SUBTITLE, VIDEO, identifier, normalized, numbered_title
@@ -28,6 +30,8 @@ ADMIN_TOKEN = secrets.token_urlsafe(32)
 PLAYBACK_TOKENS = URLSafeSerializer(ADMIN_TOKEN, salt='film-library-playback')
 MEDIA_WRITE_LOCK = Lock()
 CATALOGUE_LOCK = Lock()
+ENTRY_LOCK = Lock()
+ENTRY_FAILURES = {'count': 0, 'until': 0.0}
 TEXT_CODECS = {'subrip', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
 LANGUAGES = {'chi': '中文', 'zho': '中文', 'cmn': '中文', 'eng': '英语', 'jpn': '日语'}
 
@@ -265,6 +269,22 @@ def protect_admin():
 
 app.jinja_env.globals.update(art_url=art_url, playback_url=playback_url, episode_label=episode_label,
                              local_admin=local_admin, admin_token=ADMIN_TOKEN, playback_time=playback_time)
+
+
+@app.post('/avideo-entry')
+def avideo_entry():
+    now = monotonic()
+    with ENTRY_LOCK:
+        if now < ENTRY_FAILURES['until']:
+            return jsonify(error='尝试次数过多，请稍后再试'), 429
+        if not entry_gate.matches(request.form.get('code', '')):
+            ENTRY_FAILURES['count'] += 1
+            if ENTRY_FAILURES['count'] >= 5:
+                ENTRY_FAILURES.update(count=0, until=now + 60)
+            return jsonify(error='数字不正确'), 403
+        ENTRY_FAILURES['count'] = 0
+    host = request.host.rpartition(':')[0] or request.host
+    return jsonify(url=f'{request.scheme}://{host}:8000/enter?token={entry_gate.issue_token()}')
 
 
 @app.get('/', endpoint='home')

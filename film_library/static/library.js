@@ -213,3 +213,32 @@ for (const control of document.querySelectorAll("[data-click-token]")) {
     }).catch(() => {});
   });
 }
+
+const entryDialog = document.querySelector("[data-entry-dialog]");
+if (entryDialog) {
+  const form = entryDialog.querySelector("form");
+  const error = entryDialog.querySelector(".entry-error");
+  document.querySelector("[data-entry-open]").addEventListener("click", () => {
+    form.reset();
+    error.textContent = "";
+    entryDialog.showModal();
+  });
+  entryDialog.addEventListener("click", event => {
+    if (event.target === entryDialog) entryDialog.close();
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    try {
+      const response = await fetch(form.action, { method: "POST", body: new FormData(form) });
+      const data = await response.json();
+      if (response.ok) {
+        location.href = data.url;
+        return;
+      }
+      error.textContent = data.error;
+    } catch {
+      error.textContent = "网络错误";
+    }
+    form.reset();
+  });
+}

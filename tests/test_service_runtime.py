@@ -678,7 +678,8 @@ class RuntimeTests(unittest.TestCase):
         app = importlib.import_module('web.backend.app').app
         future = time.time() + 120
         self.store.set_settings('browser', {'next_allowed_at': future})
-        with patch('web.backend.admin_api.store', return_value=self.store):
+        with patch('web.backend.admin_api.store', return_value=self.store), \
+                patch('core.entry_gate.valid_session', return_value=True):
             client = app.test_client()
             response = client.get('/admin')
             self.assertEqual(response.status_code, 302)
