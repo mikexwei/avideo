@@ -12,6 +12,7 @@ from core.browser_queue import BROWSER_CONTROL_KINDS
 from core.browser_service import BrowserService
 from core.scrape_queue import StoredJob
 from core.task_policy import TargetChanged, is_special_code, matches_video_snapshot, snapshot
+from core.translator.service import validate_title_translation
 
 DEPENDENCY_KINDS = ('translate', 'short_title', 'series_translate', 'series_report', 'metadata_assets', 'avatar')
 SUBTITLE_KINDS = ('subtitle_cache',)
@@ -354,9 +355,23 @@ class Consumer:
                         'snapshot': snapshot(self.store, state['code'])}
                 self.request(task, state, 'dependency', 'translate', args)
                 return
-            response = state.pop('response', {})
-            title = response.get('result') if response.get('outcome') == 'DONE' else ''
-            self.emit(task, 'translate', 'done', title or response.get('error') or '跳过翻译')
+            title = ''
+            if 'response' in state:
+                try:
+                    title = validate_title_translation(self.response(state), video.get('title_jp'))
+                except TargetChanged:
+                    raise
+                except (RuntimeError, ValueError) as exc:
+                    message = f'标题翻译失败：{exc}'
+                    self.emit(task, 'translate', 'error', message)
+                    if kind == 'pipeline_rescrape':
+                        self.next_item(task, state, False, message)
+                    else:
+                        self.store.finish(task['id'], 'FAILED', error=message)
+                        self.store.release_targets(task['id'])
+                        self.emit(task, 'error', 'error', message)
+                    return
+            self.emit(task, 'translate', 'done', title or '缺少原文标题，跳过翻译')
             state['translated_title'] = title
             state['phase'] = 'short_title'
             def apply_translation(conn):
@@ -403,6 +418,8 @@ class Consumer:
             return
         if state['phase'] == 'direct':
             result = self.response(state)
+            if kind == 'translate':
+                result = validate_title_translation(result, payload['title'])
             state['result'] = result
             if kind == 'actor' and payload.get('actor_id'):
                 if result and result.get('avatar_url'):

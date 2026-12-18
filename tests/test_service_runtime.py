@@ -1280,7 +1280,7 @@ manager.run_service(sys.argv[3])
         self.assertNotIn('old failure', messages)
         self.assertIn('new execution', messages)
 
-    def test_translation_failure_keeps_existing_title_and_allows_local_completion(self):
+    def test_translation_failure_keeps_existing_title_and_marks_batch_item_failed(self):
         with self.store.connect(write=True) as conn:
             conn.execute("UPDATE videos SET title_zh='Existing title'")
         task_id, _ = self.dispatch('pipeline_rescrape', codes=['RBD-001'])
@@ -1295,7 +1295,13 @@ manager.run_service(sys.argv[3])
         future.set_exception(TimeoutError('model timed out'))
         for _ in range(4):
             self.consumer.tick()
-        self.assertEqual(self.store.get(task_id)['status'], 'DONE')
+        task = self.store.get(task_id)
+        self.assertEqual(task['status'], 'DONE')
+        item, = json.loads(task['checkpoint_json'])['items']
+        self.assertFalse(item['ok'])
+        self.assertIn('model timed out', item['message'])
+        events = [json.loads(event['event_json']) for event in self.store.events(task_id)]
+        self.assertTrue(any(event['step'] == 'translate' and event['status'] == 'error' for event in events))
         with self.store.connect() as conn:
             self.assertEqual(conn.execute('SELECT title_zh FROM videos').fetchone()[0], 'Existing title')
 

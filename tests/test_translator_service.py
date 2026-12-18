@@ -8,6 +8,7 @@ from core.translator.service import (
     select_short_title,
     shorten_chinese_title,
     translate_series,
+    translate_title,
 )
 
 
@@ -25,6 +26,23 @@ class TranslatorServiceTests(unittest.TestCase):
             chat.return_value = {'message': {'content': '時間停止'}}
             self.assertEqual(translate_series(' 時間・停止　！✨ '), '时间停止')
             self.assertTrue(chat.call_args.kwargs['messages'][0]['content'].endswith('時間停止'))
+
+    def test_translate_title_does_not_turn_errors_or_japanese_into_success(self):
+        with patch('ollama.Client') as client:
+            chat = client.return_value.chat
+            chat.side_effect = ConnectionError('Ollama unavailable')
+            with self.assertRaisesRegex(ConnectionError, 'Ollama unavailable'):
+                translate_title('今日は晴れです', [])
+            chat.side_effect = None
+            for content in ('', '今日は晴れです'):
+                chat.return_value = {'message': {'content': content}}
+                with self.assertRaisesRegex(ValueError, '中文标题'):
+                    translate_title('今日は晴れです', [])
+            chat.return_value = {'message': {'content': '東京物語'}}
+            with self.assertRaisesRegex(ValueError, '与原文相同'):
+                translate_title('東京物語', [])
+            chat.return_value = {'message': {'content': ' 今天是晴天 '}}
+            self.assertEqual(translate_title('今日は晴れです', []), '今天是晴天')
 
     def test_select_short_title_removes_actor_name(self):
         result = select_short_title(

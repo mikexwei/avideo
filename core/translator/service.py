@@ -52,13 +52,13 @@ def translate_title(
     # legacy param kept for compatibility
     actor_names: Iterable[str] = (),
 ) -> str:
-    """Translate title to Chinese with graceful fallback to original title.
+    """Translate title to Chinese or raise an actionable error.
 
     actor_name_map: {jp_name: zh_name} — actor names to substitute before LLM call.
     """
     clean_title = _clean_title_for_translation(title_jp, codes)
     if not clean_title:
-        return title_jp
+        raise ValueError('影片原文标题没有可翻译的内容')
 
     # Replace Japanese actor names with Chinese names in the title (longest first to avoid partial matches)
     actor_name_map = actor_name_map or {}
@@ -83,13 +83,16 @@ def translate_title(
         f'{clean_title}'
     )
 
-    try:
-        from ollama import Client
-        client = Client(host=host)
-        response = client.chat(model=model, messages=[{'role': 'user', 'content': prompt}])
-        return response['message']['content'].strip()
-    except Exception:
-        return title_jp
+    from ollama import Client
+    response = Client(host=host, timeout=120).chat(model=model, messages=[{'role': 'user', 'content': prompt}])
+    return validate_title_translation(response['message']['content'], title_jp)
+
+
+def validate_title_translation(title: str, original: str) -> str:
+    title = (title or '').strip()
+    if not title or title == (original or '').strip() or is_likely_japanese(title):
+        raise ValueError('模型未返回有效的中文标题（译文为空、与原文相同或含日文假名）')
+    return title
 
 
 def is_likely_japanese(text: str) -> bool:
