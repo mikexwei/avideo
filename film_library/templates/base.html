@@ -29,6 +29,7 @@
   <dialog class="entry-dialog" data-entry-dialog>
     <form data-entry-form action="{{ url_for('avideo_entry') }}">
       <input name="code" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="数字" required>
+      <button type="submit">进入</button>
       <p class="entry-error" role="status"></p>
     </form>
   </dialog>
