@@ -40,7 +40,8 @@ class EntryGateTests(unittest.TestCase):
 
     def test_correct_digits_open_avideo_with_session_cookie(self):
         response = self.enter()
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("sessionStorage.setItem('avideo-entry'", response.get_data(as_text=True))
         cookie = response.headers['Set-Cookie']
         self.assertIn(entry_gate.COOKIE, cookie)
         self.assertNotIn('Expires', cookie)

@@ -10,7 +10,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, url_for
+from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory, url_for
 from werkzeug.utils import secure_filename
 
 from config import DB_PATH, MEDIA_LIBRARIES
@@ -1610,7 +1610,8 @@ def enter():
     session = entry_gate.session_from_token(request.args.get('token', ''))
     if session is None:
         abort(404)
-    response = redirect('/')
+    response = Response(
+        "<script>sessionStorage.setItem('avideo-entry', '1'); location.replace('/');</script>", mimetype='text/html')
     response.set_cookie(entry_gate.COOKIE, session, httponly=True, samesite='Lax')
     return response
 
