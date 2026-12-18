@@ -456,6 +456,31 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.store.get(login)['status'], 'DONE')
         self.assertEqual(self.store.get(translation)['status'], 'WAITING')
 
+    def test_standalone_retranslation_updates_short_title_and_renames_matching_parts(self):
+        with self.store.connect(write=True) as conn:
+            conn.execute("UPDATE videos SET part='part1',title_jp='元の題名',title_zh='旧译文',title_zh_short='旧短名'")
+            second = self.root / 'part2.mp4'
+            second.write_bytes(b'second part')
+            conn.execute("""INSERT INTO videos(code,part,original_file_path,title_jp,title_zh,title_zh_short)
+                VALUES ('RBD-001','part2',?,'元の題名','人工修订','保留短名')""", (str(second),))
+        task_id, _ = self.dispatch('translate', 'RBD-001', title='元の題名', codes=['RBD-001'],
+                                   previous_titles={'RBD-001': '旧译文'})
+        self.assertEqual(self.complete_dependency('中文长标题')['kind'], 'translate')
+        self.consumer.tick()  # Submit short title.
+        self.assertEqual(self.complete_dependency('中文短标题')['kind'], 'short_title')
+        self.assertTrue(self.file.exists())
+        self.consumer.tick()  # Rename and finish.
+        self.assertEqual(self.store.get(task_id)['status'], 'DONE')
+        with self.store.connect() as conn:
+            rows = conn.execute('SELECT title_zh,title_zh_short,original_file_path FROM videos ORDER BY id').fetchall()
+        destination = self.root / 'RBD-001.[中文短标题].part1.mp4'
+        self.assertEqual(tuple(rows[0]), ('中文长标题', '中文短标题', str(destination)))
+        self.assertEqual(destination.read_bytes(), b'video')
+        self.assertFalse(self.file.exists())
+        self.assertEqual(tuple(rows[1]), ('人工修订', '保留短名', str(second)))
+        self.assertEqual(second.read_bytes(), b'second part')
+        self.browser.scrape.assert_not_called()
+
     def test_complete_rescrape_runs_browser_translation_and_rename_in_stages(self):
         task_id, _ = self.dispatch('pipeline_rescrape', codes=['RBD-001'])
         self.service.tick()

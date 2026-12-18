@@ -12,7 +12,7 @@ from core.browser_queue import BROWSER_CONTROL_KINDS
 from core.browser_service import BrowserService
 from core.scrape_queue import StoredJob
 from core.task_policy import TargetChanged, is_special_code, matches_video_snapshot, snapshot
-from core.translator.service import validate_title_translation
+from core.translator.service import is_likely_japanese, validate_title_translation
 
 DEPENDENCY_KINDS = ('translate', 'short_title', 'series_translate', 'series_report', 'metadata_assets', 'avatar')
 SUBTITLE_KINDS = ('subtitle_cache',)
@@ -381,18 +381,33 @@ class Consumer:
             return
         if state['phase'] == 'short_title':
             if 'response' not in state and state.get('translated_title'):
-                video = workflows.get_video_by_code(state['code']) or {}
+                code = state['code']
+                if kind == 'translate':
+                    actors = list((payload.get('actor_name_map') or {}).values())
+                else:
+                    video = workflows.get_video_by_code(code) or {}
+                    actors = [a.get('name_zh') or a['name'] for a in video.get('actors', [])]
                 self.request(task, state, 'dependency', 'short_title', {'title': state['translated_title'],
-                    'actors': [a.get('name_zh') or a['name'] for a in video.get('actors', [])],
-                    'code': state['code'], 'snapshot': snapshot(self.store, state['code'])})
+                    'actors': actors, 'code': code, 'snapshot': snapshot(self.store, code)})
                 return
             response = state.pop('response', {})
             title = response.get('result') if response.get('outcome') == 'DONE' else ''
+            if kind == 'translate' and (not title or not title.strip() or is_likely_japanese(title)):
+                raise RuntimeError('短标题生成失败：' + (response.get('error') or '未返回有效的中文短标题'))
             self.emit(task, 'short_title', 'done', title or response.get('error') or '跳过短标题')
             state['phase'] = 'rename'
+
             def apply_short_title(conn):
-                if title:
+                if kind == 'translate':
+                    for video_id, previous_short in state['translated_rows']:
+                        changed = conn.execute("""UPDATE videos SET title_zh_short=?
+                            WHERE id=? AND title_jp=? AND title_zh=? AND title_zh_short IS ? AND deleted=0""",
+                            (title, video_id, payload['title'], state['translated_title'], previous_short))
+                        if not changed.rowcount:
+                            raise TargetChanged('影片标题已改变，拒绝写入旧的短标题')
+                elif title:
                     conn.execute('UPDATE videos SET title_zh_short=? WHERE code=? AND deleted=0', (title, state['code']))
+
             self.commit_phase(task, state, apply_short_title)
             return
         if state['phase'] == 'rename':
@@ -403,6 +418,15 @@ class Consumer:
                     move_to_prefix=payload.get('move_to_prefix', False), manual_name=payload.get('manual_name'))
                 state['result'] = {'renamed': changed}
                 rename_message = '文件与数据库路径已更新' if changed else '文件名已是最新'
+            elif kind == 'translate':
+                with self.store.connect() as conn:
+                    rows = conn.execute("""SELECT id, code FROM videos WHERE deleted=0
+                        AND id IN (SELECT value FROM json_each(?))""",
+                        (json.dumps([row[0] for row in state['translated_rows']]),)).fetchall()
+                video_ids = [row['id'] for row in rows if not is_special_code(row['code'])]
+                if video_ids:
+                    workflows._rename_files_for_code(state['code'], job=job, video_ids=video_ids)
+                rename_message = '文件与数据库路径已更新' if video_ids else '跳过文件改名'
             else:
                 snapshot(self.store, state['code'])
                 workflows._rename_files_for_code(state['code'], job=job)
@@ -436,11 +460,19 @@ class Consumer:
                     task['code'], (result or {}).get('name_zh'), connection=conn))
                 return
             if kind == 'translate' and payload.get('codes'):
-                state['phase'] = 'complete'
+                state.update(code=task['code'] or payload['codes'][0], phase='short_title',
+                             translated_title=result, translated_rows=[])
+
                 def apply_translation(conn):
-                    for code in payload['codes']:
-                        conn.execute("UPDATE videos SET title_zh=? WHERE code=? AND title_jp=? AND COALESCE(title_zh,'')=? AND deleted=0",
-                                     (result, code, payload['title'], payload.get('previous_titles', {}).get(code, '')))
+                    for code in dict.fromkeys(payload['codes']):
+                        rows = conn.execute("""UPDATE videos SET title_zh=?, updated_at=CURRENT_TIMESTAMP
+                            WHERE code=? AND title_jp=? AND COALESCE(title_zh,'')=? AND deleted=0
+                            RETURNING id, title_zh_short""",
+                            (result, code, payload['title'], payload.get('previous_titles', {}).get(code, '')))
+                        state['translated_rows'].extend([list(row) for row in rows])
+                    if not state['translated_rows']:
+                        raise TargetChanged('影片标题已改变，拒绝写入旧的译文')
+
                 self.commit_phase(task, state, apply_translation)
                 return
             self.finish(task, state)
