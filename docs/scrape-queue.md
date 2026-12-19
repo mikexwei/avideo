@@ -27,7 +27,7 @@ The same actions apply to `--service browser`. The default service is Consumer, 
 
 New service controls initially have `desired=stop`. Start both explicitly for the first run. Submitting work does not override an explicitly stopped service. A service whose desired state is run is automatically restarted after an unexpected exit.
 
-Consumer pause stops workflow advancement and new dependency dispatch. Already issued browser commands continue, including queued commands, and save results. Consumer stop drains in-flight model calls into durable results before exiting. Its supervisor then exits. Restarting Consumer recovers local stages and model calls while leaving browser commands and the browser process intact.
+Consumer pause stops workflow advancement and new dependency dispatch. Already issued browser commands continue, including queued commands, and save results. Consumer stop drains in-flight model calls into durable results before exiting. Its supervisor then exits. Restarting Consumer waits for both the worker and its supervisor to exit, then starts a new supervisor from the process that requested the restart. This preserves durable work and leaves browser commands and the browser process intact.
 
 Browser pause retains the browser session and finishes the current command. Stop and restart finish the current command before closing the profile. Process termination interrupts at scraper checkpoints. Interrupted attempts remain history and return to the command queue. Login expiry or manual verification pauses Browser Service; complete the browser interaction and resume it. Login-check and open-login control commands remain available while paused and still obey cooldown.
 

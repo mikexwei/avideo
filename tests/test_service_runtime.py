@@ -925,6 +925,38 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.get_json()['subtitle_classification'], '无字幕')
 
+    def test_consumer_restart_waits_for_supervisor_and_worker_locks(self):
+        import fcntl
+        from core import service_manager
+
+        runtime_root = self.root / 'runtime'
+        data_dir = runtime_root / 'data'
+        data_dir.mkdir(parents=True)
+        self.store.service('consumer', desired='run', paused=1, restart_token='old')
+        with (data_dir / 'consumer_supervisor.lock').open('a+') as supervisor, \
+             (data_dir / 'consumer.lock').open('a+') as worker:
+            fcntl.flock(supervisor, fcntl.LOCK_EX)
+            fcntl.flock(worker, fcntl.LOCK_EX)
+
+            def drain_old_processes(_):
+                self.assertEqual(self.store.service('consumer')['desired'], 'stop')
+                if drain.call_count == 1:
+                    fcntl.flock(supervisor, fcntl.LOCK_UN)
+                else:
+                    fcntl.flock(worker, fcntl.LOCK_UN)
+
+            with patch.object(service_manager, 'ROOT', runtime_root), \
+                 patch.object(service_manager, 'DB_PATH', self.path), \
+                 patch.object(service_manager, 'ensure_service') as ensure, \
+                 patch.object(service_manager.time, 'sleep', side_effect=drain_old_processes) as drain:
+                state = service_manager.control_service('consumer', 'restart')
+
+        self.assertEqual(drain.call_count, 2)
+        ensure.assert_called_once_with('consumer')
+        self.assertEqual(state['desired'], 'run')
+        self.assertEqual(state['paused'], 1)
+        self.assertNotEqual(state['restart_token'], 'old')
+
     def test_service_processes_restart_consumer_without_restarting_browser(self):
         import subprocess
         import sys

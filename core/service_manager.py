@@ -30,6 +30,14 @@ def ensure_service(name):
 
 def control_service(name, action):
     store = RuntimeStore(DB_PATH)
+    if name == 'consumer':
+        with (ROOT / 'data' / 'consumer_control.lock').open('a+') as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            return _control_service(store, name, action)
+    return _control_service(store, name, action)
+
+
+def _control_service(store, name, action):
     if action == 'pause':
         state = store.service(name, paused=1)
     elif action in ('start', 'resume'):
@@ -38,7 +46,25 @@ def control_service(name, action):
     elif action == 'stop':
         state = store.service(name, desired='stop')
     elif action == 'restart':
-        state = store.service(name, desired='run', restart_token=uuid.uuid4().hex)
+        if name == 'consumer':
+            store.service(name, desired='stop')
+            deadline = time.monotonic() + 150
+            # The supervisor holds its lock until its child exits. Also wait
+            # for the worker lock in case a worker was started independently.
+            for filename in ('consumer_supervisor.lock', 'consumer.lock'):
+                with (ROOT / 'data' / filename).open('a+') as guard:
+                    while True:
+                        try:
+                            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                raise ValueError('Consumer 未在等待时间内停止。停止请求仍有效，请在服务退出后重试。')
+                            time.sleep(0.2)
+        restart_state = {'desired': 'run', 'restart_token': uuid.uuid4().hex}
+        if name == 'consumer':
+            restart_state.update(heartbeat=0, pid=None, state='stopped', current_id=None)
+        state = store.service(name, **restart_state)
         ensure_service(name)
     else:
         raise ValueError('未知服务操作')
