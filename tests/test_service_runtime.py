@@ -925,6 +925,29 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.get_json()['subtitle_classification'], '无字幕')
 
+    def test_installed_agent_uses_launchctl_without_fallback(self):
+        import subprocess
+        from core import launch_agents, service_manager
+
+        self.store.service('consumer', desired='run')
+        with patch.object(service_manager, 'DB_PATH', self.path), \
+             patch.object(launch_agents, 'AGENTS', self.root), \
+             patch.object(subprocess, 'run') as run, patch.object(subprocess, 'Popen') as spawn:
+            import plistlib
+            path = launch_agents.agent_path('consumer')
+            config = launch_agents.definition('consumer')
+            path.write_bytes(plistlib.dumps(config))
+            self.assertEqual(config['ProgramArguments'], [str(launch_agents.LAUNCHER)])
+            self.assertEqual(config['KeepAlive'], {'SuccessfulExit': False})
+            run.return_value.returncode = 0
+            service_manager.ensure_service('consumer')
+            self.assertEqual(run.call_args.args[0][:2], ['launchctl', 'kickstart'])
+            run.return_value.returncode = 1
+            with self.assertRaisesRegex(ValueError, 'local.avideo.consumer'):
+                service_manager.ensure_service('consumer')
+            self.assertEqual(run.call_args.args[0][:2], ['launchctl', 'bootstrap'])
+            spawn.assert_not_called()
+
     def test_consumer_restart_waits_for_supervisor_and_worker_locks(self):
         import fcntl
         from core import service_manager

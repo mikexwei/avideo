@@ -43,6 +43,16 @@ def _clean_title_for_translation(title_jp: str, codes: Iterable[str]) -> str:
     return clean
 
 
+def _chat(host, model, prompt):
+    from ollama import Client
+    try:
+        return Client(host=host, timeout=120).chat(model=model, messages=[{'role': 'user', 'content': prompt}])
+    except ConnectionError as exc:
+        # The Ollama SDK hides httpx.ConnectError with "from None".
+        detail = exc.__context__ or exc
+        raise ConnectionError(f'Ollama {host} 连接失败: {detail}') from detail
+
+
 def translate_title(
     title_jp: str,
     codes: Iterable[str],
@@ -83,8 +93,7 @@ def translate_title(
         f'{clean_title}'
     )
 
-    from ollama import Client
-    response = Client(host=host, timeout=120).chat(model=model, messages=[{'role': 'user', 'content': prompt}])
+    response = _chat(host, model, prompt)
     return validate_title_translation(response['message']['content'], title_jp)
 
 
@@ -103,7 +112,6 @@ def is_likely_japanese(text: str) -> bool:
 
 
 def translate_series(raw_name, host=DEFAULT_HOST, model=DEFAULT_MODEL):
-    from ollama import Client
     from core.series_catalog import normalize_input, translated_name
 
     normalized = normalize_input(raw_name)
@@ -111,7 +119,7 @@ def translate_series(raw_name, host=DEFAULT_HOST, model=DEFAULT_MODEL):
         raise ValueError('系列名去掉符号后为空')
     prompt = ('将下面的影片系列名译为简体中文。原文若已是中文，请统一为简体。'
               '保留有意义的数字和专名，仅输出系列名。\n\n' + normalized)
-    response = Client(host=host, timeout=120).chat(model=model, messages=[{'role': 'user', 'content': prompt}])
+    response = _chat(host, model, prompt)
     result = translated_name(response['message']['content'] or '')
     if not result or is_likely_japanese(result):
         raise ValueError('模型未返回有效的简体中文系列名')

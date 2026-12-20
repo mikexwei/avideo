@@ -27,9 +27,17 @@ The same actions apply to `--service browser`. The default service is Consumer, 
 
 New service controls initially have `desired=stop`. Start both explicitly for the first run. Submitting work does not override an explicitly stopped service. A service whose desired state is run is automatically restarted after an unexpected exit.
 
-Consumer pause stops workflow advancement and new dependency dispatch. Already issued browser commands continue, including queued commands, and save results. Consumer stop drains in-flight model calls into durable results before exiting. Its supervisor then exits. Restarting Consumer waits for both the worker and its supervisor to exit, then starts a new supervisor from the process that requested the restart. This preserves durable work and leaves browser commands and the browser process intact.
+Consumer pause stops workflow advancement and new dependency dispatch. Already issued browser commands continue, including queued commands, and save results. Consumer stop drains in-flight model calls into durable results before exiting. Its supervisor then exits. Restarting Consumer waits for both the worker and its supervisor to exit, then starts a new supervisor through launchd when installed, or from the caller otherwise. This preserves durable work and leaves browser commands and the browser process intact.
 
 Browser pause retains the browser session and finishes the current command. Stop and restart finish the current command before closing the profile. Process termination interrupts at scraper checkpoints. Interrupted attempts remain history and return to the command queue. Login expiry or manual verification pauses Browser Service; complete the browser interaction and resume it. Login-check and open-login control commands remain available while paused and still obey cooldown.
+
+### macOS LaunchAgents
+
+Use the project virtual environment and macOS Command Line Tools. With both services idle, stop them using the CLI above and wait for both to exit. Run `.venv/bin/python -m core.launch_agents` from the project root as the logged-in user. Start both services using the CLI and restart Web once with `./avideo_server.sh --restart` to load the new controls. Web stays independently managed.
+
+The installer writes `~/Library/LaunchAgents/local.avideo.{consumer,browser}.plist` and builds a locally signed `~/Applications/AVideo Consumer.app`. Keep the app in place. It gives the supervisor a dedicated identity for macOS privacy permissions. Allow local network access to Ollama and removable volume access for media updates when prompted. Retry a failed first translation after granting access. Check registration with `launchctl print gui/$(id -u)/local.avideo.consumer` or the corresponding browser label. For an installed agent, startup failures are reported without falling back to a process owned by the calling desktop app.
+
+At login each agent reads its saved desired state. Stop drains the worker and exits the supervisor normally. Start requests a launchd kickstart. To uninstall, stop and drain both services, run `launchctl bootout gui/$(id -u)/local.avideo.consumer` and the corresponding browser command, then remove the two plists and AVideo Consumer.app before starting services again.
 
 The old `core.scrape_worker` entry point delegates to the Consumer supervisor. It no longer owns a browser or imports the Web application to execute workflows.
 

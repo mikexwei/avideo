@@ -27,6 +27,14 @@ class TranslatorServiceTests(unittest.TestCase):
             self.assertEqual(translate_series(' 時間・停止　！✨ '), '时间停止')
             self.assertTrue(chat.call_args.kwargs['messages'][0]['content'].endswith('時間停止'))
 
+    def test_ollama_connection_error_preserves_network_reason(self):
+        with patch('ollama.Client') as client:
+            error = ConnectionError('Failed to connect to Ollama')
+            error.__context__ = OSError(65, 'No route to host')
+            client.return_value.chat.side_effect = error
+            with self.assertRaisesRegex(ConnectionError, '11434.*No route to host'):
+                translate_title('今日は晴れです', [])
+
     def test_translate_title_does_not_turn_errors_or_japanese_into_success(self):
         with patch('ollama.Client') as client:
             chat = client.return_value.chat

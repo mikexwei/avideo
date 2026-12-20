@@ -11,6 +11,7 @@ import time
 import uuid
 
 from config import DB_PATH
+from core import launch_agents
 from core.browser_queue import RuntimeStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +21,9 @@ def ensure_service(name):
     store = RuntimeStore(DB_PATH)
     state = store.service(name)
     if state['desired'] != 'run' or state['alive']:
+        return
+    if launch_agents.agent_path(name).exists():
+        launch_agents.start(name)
         return
     # The child supervisor takes the durable lock. Concurrent spawns exit harmlessly.
     env = dict(os.environ, AVIDEO_PROCESS_ROLE=name, AVIDEO_JAVDB_AUTOSTART='0', PYTHONPATH=str(ROOT))
