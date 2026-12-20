@@ -619,7 +619,8 @@ def title(work_id):
         if key is None:
             abort(404)
     preview = work.episodes[key][0]
-    record_click(work.id, preview.asset, '详情页')
+    if work.kind == 'movie':  # A series page is not a click on its first episode.
+        record_click(work.id, preview.asset, '详情页')
     return render_template('detail.html', work=work, key=key, resume=recent_playback({work.id: work}),
                            direct_url=stream_url(work, preview, saved_start(work.id, preview.asset) or 0),
                            playback_token=PLAYBACK_TOKENS.dumps((work.id, preview.asset)),

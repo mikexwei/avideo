@@ -211,6 +211,8 @@ for (const control of document.querySelectorAll("[data-click-token]")) {
       body: JSON.stringify({ token: control.dataset.clickToken, action }),
       keepalive: true,
     }).catch(() => {});
+    const card = control.closest(".resume-card");
+    if (card) card.parentElement.prepend(card);
   });
 }
 
