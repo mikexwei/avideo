@@ -59,6 +59,8 @@ class RuntimeStore(QueueStore):
                     error TEXT, created_at REAL NOT NULL, acknowledged_at REAL,
                     UNIQUE(command_id,attempt)
                 );
+                CREATE INDEX IF NOT EXISTS dependency_unacknowledged
+                    ON dependency_results(id) WHERE acknowledged_at IS NULL;
                 CREATE TABLE IF NOT EXISTS workflow_targets (target TEXT PRIMARY KEY, task_id TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS browser_access (
                     id INTEGER PRIMARY KEY, accessed_at REAL NOT NULL, kind TEXT NOT NULL
@@ -152,12 +154,19 @@ class RuntimeStore(QueueStore):
         row['alive'] = bool(row['heartbeat'] and time.time() - row['heartbeat'] < 20)
         return row
 
+    def update_status(self, control, **values):
+        if any(control[key] != value for key, value in values.items()):
+            self.service(control['name'], **values)
+
     def audit(self, action, target, details=None):
         with self.connect(write=True) as conn:
             conn.execute('INSERT INTO admin_history(created_at,action,target,details_json) VALUES (?,?,?,?)',
                          (time.time(), action, target, json.dumps(details or {}, ensure_ascii=False)))
 
     def claim_workflow(self, owner, *, control_only=False):
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM scrape_tasks WHERE status='PENDING' AND next_run_at<=? LIMIT 1", (time.time(),)).fetchone():
+                return None
         with self.connect(write=True) as conn:
             row = conn.execute("""SELECT * FROM scrape_tasks WHERE status='PENDING'
                 AND kind NOT IN ('ltx','ltx_preview') AND deleted=0 AND cancel_requested=0 AND paused=0 AND next_run_at<=?
@@ -203,6 +212,9 @@ class RuntimeStore(QueueStore):
             return None
         now = time.time()
         placeholders = ','.join('?' for _ in kinds)
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM dependency_commands WHERE service=? AND status='PENDING' AND next_run_at<=? LIMIT 1", (service, now)).fetchone():
+                return None
         with self.connect(write=True) as conn:
             row = conn.execute(f'''SELECT c.* FROM dependency_commands c JOIN scrape_tasks t ON t.id=c.task_id
                 WHERE c.service=? AND c.status='PENDING' AND c.next_run_at<=? AND c.cancel_requested=0
@@ -256,6 +268,9 @@ class RuntimeStore(QueueStore):
         if not kinds:
             return False
         placeholders = ','.join('?' for _ in kinds)
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM dependency_results WHERE acknowledged_at IS NULL LIMIT 1").fetchone():
+                return False
         with self.connect(write=True) as conn:
             row = conn.execute(f'''SELECT r.*,c.task_id,c.kind FROM dependency_results r
                 JOIN dependency_commands c ON c.id=r.command_id WHERE r.acknowledged_at IS NULL

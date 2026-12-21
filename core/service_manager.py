@@ -83,28 +83,36 @@ def run_service(name):
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        state = store.service(name)
-        store.service(name, generation=state['restart_token'], pid=os.getpid(), heartbeat=time.time(), state='starting', message='')
-        if name == 'browser':
-            from core.browser_consumer import BrowserConsumer
-            service = BrowserConsumer(store)
-        else:
-            from core.event_consumer import Consumer
-            service = Consumer(store)
-        signal.signal(signal.SIGTERM, lambda *_: service.terminate.set())
-        signal.signal(signal.SIGINT, lambda *_: service.terminate.set())
-        stopped = threading.Event()
-        def heartbeat():
-            while not stopped.wait(3):
-                store.service(name, pid=os.getpid(), heartbeat=time.time())
-        heart = threading.Thread(target=heartbeat, daemon=True)
-        heart.start()
-        try:
-            service.run()
-        finally:
-            stopped.set()
-            heart.join(timeout=5)
-            store.service(name, heartbeat=0, state='stopped', current_id=None)
+        # Keep the WAL index alive between short transactions. Exhaust the
+        # read immediately so no snapshot pins the WAL or blocks checkpoints.
+        with store.connect() as anchor:
+            anchor.execute('SELECT 1 FROM service_state LIMIT 1').fetchall()
+            _run_worker(name, store)
+
+
+def _run_worker(name, store):
+    state = store.service(name)
+    store.service(name, generation=state['restart_token'], pid=os.getpid(), heartbeat=time.time(), state='starting', message='')
+    if name == 'browser':
+        from core.browser_consumer import BrowserConsumer
+        service = BrowserConsumer(store)
+    else:
+        from core.event_consumer import Consumer
+        service = Consumer(store)
+    signal.signal(signal.SIGTERM, lambda *_: service.terminate.set())
+    signal.signal(signal.SIGINT, lambda *_: service.terminate.set())
+    stopped = threading.Event()
+    def heartbeat():
+        while not stopped.wait(3):
+            store.service(name, pid=os.getpid(), heartbeat=time.time())
+    heart = threading.Thread(target=heartbeat, daemon=True)
+    heart.start()
+    try:
+        service.run()
+    finally:
+        stopped.set()
+        heart.join(timeout=5)
+        store.service(name, heartbeat=0, state='stopped', current_id=None)
 
 
 def supervise(name):

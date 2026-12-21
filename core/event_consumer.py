@@ -512,6 +512,9 @@ class Consumer:
 
     def recover_uploads(self):
         import os
+        with self.store.connect() as conn:
+            if not conn.execute("SELECT 1 FROM scrape_tasks WHERE status='PREPARING' LIMIT 1").fetchone():
+                return
         with self.store.connect(write=True) as conn:
             for row in conn.execute("SELECT id,owner FROM scrape_tasks WHERE status='PREPARING'").fetchall():
                 try:
@@ -574,14 +577,18 @@ class Consumer:
         self.store.recover_service('consumer')
         self.store.recover_service('dependency')
         self.store.recover_service('subtitle')
+        delay = 0.25
         while not self.terminate.is_set():
             control = self.store.service('consumer')
             if control['desired'] != 'run' or control['restart_token'] != control['generation']:
                 break
-            if not self.tick():
-                self.store.service('consumer', state='paused' if control['paused'] else 'idle', current_id=None,
-                                   message='Consumer 已暂停' if control['paused'] else '等待任务')
-                self.terminate.wait(0.25)
+            if self.tick():
+                delay = 0.25
+                continue
+            self.store.update_status(control, state='paused' if control['paused'] else 'idle', current_id=None,
+                                     message='Consumer 已暂停' if control['paused'] else '等待任务')
+            self.terminate.wait(delay)
+            delay = 0.25 if self.futures else 0.5
         self.store.service('consumer', state='stopping', message='等待在途外部调用保存结果')
         self.pool.shutdown(wait=True)
         # Persist completed calls before exiting, even when paused.

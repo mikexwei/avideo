@@ -56,15 +56,17 @@ class BrowserConsumer:
             if any(settings.get(key) != value for key, value in session.items()):
                 self.store.set_settings('browser', session)
         if time.time() < settings['next_allowed_at']:
-            self.store.service('browser', state='cooling_down', message=settings.get('cooldown_reason', '等待统一冷却结束'), current_id=None)
+            self.store.update_status(control, state='cooling_down', message=settings.get('cooldown_reason', '等待统一冷却结束'), current_id=None)
             return False
         if self.store.browser_quota_until():
-            self.store.service('browser', state='hourly_limit', message='本小时访问额度已用尽', current_id=None)
+            self.store.update_status(control, state='hourly_limit', message='本小时访问额度已用尽', current_id=None)
             return False
         command = self.store.claim_command('browser', self.owner, kinds=self.kinds, control_only=bool(control['paused']))
         if not command:
             if not control['paused']:
-                self.store.service('browser', state='idle', current_id=None)
+                self.store.update_status(control, state='idle', current_id=None)
+            elif control['state'] not in ('waiting_login', 'waiting_verification'):
+                self.store.update_status(control, state='paused', current_id=None)
             return False
         self.current = command
         self.store.service('browser', state='scraping', current_id=command['id'])
@@ -112,12 +114,14 @@ class BrowserConsumer:
         self.store.recover_service('browser')
         self.store.start_browser_access_tracking()
         refresh_at = time.monotonic() + random.uniform(1200, 2400)
+        delay = 0.25
         try:
             while not self.terminate.is_set():
                 control = self.store.service('browser')
                 if control['desired'] != 'run' or control['restart_token'] != control['generation']:
                     break
                 if self.tick():
+                    delay = 0.25
                     continue
                 if not control['paused'] and time.monotonic() >= refresh_at:
                     from core.javdb_listing import active_task
@@ -132,9 +136,7 @@ class BrowserConsumer:
                             except Exception:
                                 logging.exception('Idle page refresh failed')
                     refresh_at = time.monotonic() + random.uniform(1200, 2400)
-                if control['paused']:
-                    if control['state'] not in ('waiting_login', 'waiting_verification', 'hourly_limit'):
-                        self.store.service('browser', state='paused', current_id=None)
-                self.terminate.wait(0.25)
+                self.terminate.wait(delay)
+                delay = 0.5
         finally:
             self.service.close()

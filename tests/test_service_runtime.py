@@ -980,6 +980,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(state['paused'], 1)
         self.assertNotEqual(state['restart_token'], 'old')
 
+    def test_idle_polls_do_not_request_write_transactions(self):
+        self.store.service('consumer', state='idle', message='等待任务')
+        self.service.tick()
+        self.consumer.tick()
+        with patch.object(self.store, 'connect', wraps=self.store.connect) as connect:
+            self.assertFalse(self.consumer.tick())
+            self.assertFalse(self.service.tick())
+            self.assertFalse(any(call.kwargs.get('write') for call in connect.call_args_list))
+        self.dispatch()
+        self.assertTrue(self.service.tick())
+        self.assertTrue(self.consumer.tick())
+
     def test_service_processes_restart_consumer_without_restarting_browser(self):
         import subprocess
         import sys
@@ -1004,6 +1016,8 @@ if sys.argv[3] == 'browser':
     browser.Browser = FakeBrowser
 manager.run_service(sys.argv[3])
 '''
+        with self.store.connect() as conn:
+            self.assertEqual(conn.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
         children = []
         def start(name):
             self.store.service(name, desired='run', paused=0)
@@ -1019,10 +1033,17 @@ manager.run_service(sys.argv[3])
                 time.sleep(0.05)
             self.fail('service heartbeat did not arrive')
         try:
+            shm = Path(str(self.path) + '-shm')
             browser = start('browser')
+            index_inode = shm.stat().st_ino
             consumer = start('consumer')
+            self.assertEqual(shm.stat().st_ino, index_inode)
             self.store.service('consumer', desired='stop')
             consumer.wait(timeout=10)
+            self.assertEqual(shm.stat().st_ino, index_inode)
+            with self.store.connect() as conn:
+                busy, written, copied = conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()
+                self.assertEqual((busy, copied), (0, written))
             task_id, _ = self.dispatch()
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
