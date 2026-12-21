@@ -51,33 +51,58 @@ if (player) {
   if (player.error) document.getElementById("play-error").hidden = false;
 
   const { work, asset, start, save: endpoint, token } = player.dataset;
+  const original = player.src;
+  const audioButton = document.getElementById("compatible-audio");
+  const audioKey = "film-library.compatible-audio";
+  const preferAAC = read(audioKey, /BRAVIA|SonyTV|Sony.*SmartTV|Android TV/i.test(navigator.userAgent));
+  const assetKey = "film-library.position." + work + "." + asset;
+  let compatible = false;
+  let offset = 0;
+  let originalDuration = 0;
+  let switching = false;
+  let restoring = false;
+  const switchAudio = (position, play) => {
+    restoring = false;
+    switching = true;
+    compatible = !compatible;
+    document.getElementById("play-error").hidden = true;
+    audioButton.textContent = compatible ? "切回原音" : "兼容音频";
+    const url = new URL(original);
+    offset = compatible ? position : 0;
+    if (compatible) {
+      originalDuration = player.duration;
+      url.searchParams.set("audio", "aac");
+      url.searchParams.set("start", offset.toFixed(3));
+    }
+    player.src = url.href;
+    player.addEventListener("loadedmetadata", () => {
+      if (!compatible && position < player.duration) player.currentTime = position;
+      switching = false;
+    }, { once: true });
+    if (select.value) select.dispatchEvent(new Event("change"));
+    if (play) player.play().catch(() => {});
+  };
+  audioButton.addEventListener("click", () => {
+    switchAudio(player.currentTime + offset, true);
+    write(audioKey, compatible);
+  });
+  const direct = document.getElementById("player-direct");
+  const copy = document.querySelector("[data-copy]");
+  const directAt = seconds => {
+    const url = new URL(original);
+    url.hash = seconds >= 1 ? "t=" + seconds.toFixed(1) : "";
+    direct.href = copy.dataset.copy = url.href;
+  };
   if (work) {
-    const assetKey = "film-library.position." + work + "." + asset;
-    const direct = document.getElementById("player-direct");
-    const copy = document.querySelector("[data-copy]");
     let started = false;
-    let restoring = false;
     let lastSave = 0;
     let lastReport = "";
-    const directAt = seconds => {
-      const url = new URL(player.src);
-      url.hash = seconds >= 1 ? "t=" + seconds.toFixed(1) : "";
-      direct.href = copy.dataset.copy = url.href;
-    };
-    const restore = () => {
-      const seconds = start === "" ? read(assetKey, 0) : Number(start);
-      if (seconds > 0 && seconds < player.duration - 1) {
-        restoring = true;
-        player.currentTime = seconds;
-        directAt(seconds);
-      }
-      if ("resume" in player.dataset) player.play().catch(() => {});
-    };
     const save = () => {
-      if (!started || restoring || !Number.isFinite(player.duration) || player.duration <= 0) return;
+      const duration = compatible ? originalDuration : player.duration;
+      if (!started || restoring || switching || !Number.isFinite(duration) || duration <= 0) return;
       const finished = player.ended;
-      const seconds = Math.min(player.currentTime, player.duration);
-      const body = JSON.stringify({ token, seconds, duration: player.duration, finished });
+      const seconds = Math.min(player.currentTime + offset, duration);
+      const body = JSON.stringify({ token, seconds, duration, finished });
       if (body === lastReport) return;
       lastReport = body;
       lastSave = Date.now();
@@ -109,8 +134,6 @@ if (player) {
     direct.addEventListener("click", save);
     copy.addEventListener("click", save, { capture: true });
     window.addEventListener("pagehide", save);
-    if (player.readyState >= 1) restore();
-    else player.addEventListener("loadedmetadata", restore, { once: true });
   }
 
   const select = document.getElementById("subtitle");
@@ -133,6 +156,16 @@ if (player) {
     track.kind = "subtitles";
     track.label = select.selectedOptions[0].textContent;
     track.src = select.value;
+    track.addEventListener("load", () => {
+      if (!offset || track !== activeTrack) return;
+      for (const cue of Array.from(track.track.cues)) {
+        if (cue.endTime <= offset) track.track.removeCue(cue);
+        else {
+          cue.startTime = Math.max(0, cue.startTime - offset);
+          cue.endTime -= offset;
+        }
+      }
+    });
     track.addEventListener("error", () => {
       if (track === activeTrack) showStatus("无法加载这条字幕，可以尝试用 IINA 播放。");
     });
@@ -156,6 +189,25 @@ if (player) {
       loadEmbedded.disabled = false;
     }
   });
+
+  const restore = () => {
+    if (switching || compatible) return;
+    const seconds = start === "" ? read(assetKey, 0) : Number(start);
+    const position = seconds > 0 && seconds < player.duration - 1 ? seconds : 0;
+    if (position) directAt(position);
+    const play = "resume" in player.dataset || !player.paused;
+    if (preferAAC) {
+      switchAudio(position, play);
+      return;
+    }
+    if (position) {
+      restoring = true;
+      player.currentTime = position;
+    }
+    if (play) player.play().catch(() => {});
+  };
+  if (player.readyState >= 1) restore();
+  else player.addEventListener("loadedmetadata", restore, { once: true });
 }
 
 const upload = document.getElementById("film-upload");

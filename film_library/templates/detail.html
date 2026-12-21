@@ -33,6 +33,7 @@
     <div class="actions playback-actions">
       {% if not source %}<a class="button primary" href="{{ play_link }}">播放{{ '电影' if work.kind == 'movie' else '' }}</a>{% endif %}
       {% if extra_title or work.kind == 'series' %}<strong class="episode-heading">{{ extra_title or episode_label(work, key) }}</strong>{% endif %}
+        {% if source %}<button type="button" id="compatible-audio">兼容音频</button>{% endif %}
         <a class="button" data-click-token="{{ playback_token or '' }}" data-iina="{{ direct_url }}" href="{{ direct_url }}">用 IINA 打开</a>
         <a class="button" data-click-token="{{ playback_token or '' }}" id="player-direct" href="{{ direct_url }}" target="_blank" rel="noopener">打开直链</a>
         <button type="button" data-click-token="{{ playback_token or '' }}" data-copy="{{ direct_url }}">复制链接</button>

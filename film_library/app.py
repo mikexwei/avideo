@@ -672,7 +672,45 @@ def player(work, key, sources, extra_title=None):
 @app.get('/media/<kind>/<path:name>')
 def stream(kind, name):
     path = media_path(kind, name, VIDEO)
+    if request.args.get('audio') == 'aac':
+        start = request.args.get('start', type=float) if 'start' in request.args else 0
+        if not valid_seconds(start):
+            abort(400)
+        return compatible_stream(path, start)
     return send_file(path, mimetype=VIDEO[path.suffix.lower()], conditional=True)
+
+
+def compatible_stream(path, start):
+    if request.method == 'HEAD':
+        return Response(mimetype='video/mp4')
+    probe = subprocess.run(['ffprobe', '-v', 'error', '-show_entries',
+                            'stream=index,codec_type,codec_name:stream_disposition=default:stream_tags=language',
+                            '-of', 'json', str(path)], capture_output=True)
+    if probe.returncode:
+        abort(422)
+    streams = json.loads(probe.stdout)['streams']
+    video = next((s for s in streams if s['codec_type'] == 'video'), None)
+    tracks = [s for s in streams if s['codec_type'] == 'audio']
+    if not video or not tracks:
+        abort(422)
+    audio = max(tracks, key=lambda s: (s['disposition']['default'], s.get('tags', {}).get('language') == 'eng'))
+    tag = ['-tag:v', 'hvc1'] if video['codec_name'] == 'hevc' else []
+    command = ['ffmpeg', '-nostdin', '-v', 'error', '-ss', str(start), '-noaccurate_seek', '-i', str(path),
+               '-map', '0:v:0', '-map', f"0:{audio['index']}", '-c:v', 'copy', *tag,
+               '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '160k',
+               '-map_chapters', '-1', '-movflags', '+empty_moov+default_base_moof+frag_keyframe', '-frag_duration', '2000000',
+               '-f', 'mp4', 'pipe:1']
+
+    def chunks():
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+            try:
+                while chunk := process.stdout.read(65536):
+                    yield chunk
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    return Response(chunks(), mimetype='video/mp4', headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/art/<kind>/<path:name>')
