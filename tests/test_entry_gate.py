@@ -79,5 +79,19 @@ class EntryGateTests(unittest.TestCase):
         self.enter('55')
 
 
+    def test_plugin_link_asks_digits_then_opens_the_video(self):
+        page = self.film.get('/avideo/ABC-123').get_data(as_text=True)
+        self.assertIn('data-entry-auto', page)
+        self.assertIn('name="video" value="ABC-123"', page)
+        self.assertNotIn('data-entry-auto', self.film.get('/about').get_data(as_text=True))
+        self.assertEqual(self.film.post('/avideo-entry', data={'code': '0000', 'video': 'ABC-123'}).status_code, 403)
+        response = self.film.post('/avideo-entry', data={'code': '1171', 'video': '</script>'},
+                                  base_url='http://10.0.0.30:8001')
+        url = urlsplit(response.get_json()['url'])
+        page = self.avideo.get(url.path + '?' + url.query).get_data(as_text=True)
+        self.assertIn('location.replace("/#/video/%3C%2Fscript%3E")', page)
+        self.assertEqual(self.avideo.get('/').status_code, 200)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -26,8 +26,9 @@
       <button class="entry-logo" type="button" aria-label="入口" data-entry-open><span aria-hidden="true"></span></button>
     </div>
   </header>
-  <dialog class="entry-dialog" data-entry-dialog>
+  <dialog class="entry-dialog" data-entry-dialog {% if entry_video %}data-entry-auto{% endif %}>
     <form data-entry-form action="{{ url_for('avideo_entry') }}">
+      {% if entry_video %}<input type="hidden" name="video" value="{{ entry_video }}">{% endif %}
       <input name="code" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="数字" required>
       <button type="submit">进入</button>
       <p class="entry-error" role="status"></p>

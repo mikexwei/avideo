@@ -11,6 +11,7 @@ from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from time import monotonic, time_ns
+from urllib.parse import quote
 
 import requests
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, send_file, url_for
@@ -284,7 +285,15 @@ def avideo_entry():
             return jsonify(error='数字不正确'), 403
         ENTRY_FAILURES['count'] = 0
     host = request.host.rpartition(':')[0] or request.host
-    return jsonify(url=f'{request.scheme}://{host}:8000/enter?token={entry_gate.issue_token()}')
+    video = request.form.get('video', '').strip()
+    target = f'&video={quote(video, safe="")}' if video else ''
+    return jsonify(url=f'{request.scheme}://{host}:8000/enter?token={entry_gate.issue_token()}{target}')
+
+
+@app.get('/avideo/<path:code>')
+def avideo_video(code):
+    """Link target for the browser plugin: ask for the digits, then open that AVideo page."""
+    return render_template('about.html', entry_video=code)
 
 
 @app.get('/', endpoint='home')
