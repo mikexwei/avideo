@@ -199,3 +199,5 @@
 .listing-task-progress progress { width: min(100%, 320px); height: 6px; margin-top: 6px; }
 .listing-col-release_date { min-width: 120px; }
 .listing-col-series { min-width: 150px; }
+
+.listing-sort-button { margin-left: 4px; min-width: 28px; min-height: 28px; padding: 0 6px; }

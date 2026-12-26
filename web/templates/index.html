@@ -816,9 +816,14 @@
             <table class="listing-table">
               <thead>
                 <tr>
-                  <th v-for="col in columns" :key="col.key" scope="col" :class="'listing-col-' + col.key">
+                  <th v-for="col in columns" :key="col.key" scope="col" :class="'listing-col-' + col.key"
+                    :aria-sort="col.key === 'release_date' ? (releaseDateOrder === 'desc' ? 'descending' : releaseDateOrder === 'asc' ? 'ascending' : 'none') : undefined">
                     <div class="listing-filter">
-                      <span class="listing-filter-label">{{ col.label }}</span>
+                      <span class="listing-filter-label">{{ col.label }}
+                        <button v-if="col.key === 'release_date'" type="button" class="listing-sort-button"
+                          :aria-label="releaseDateOrder === 'desc' ? '发布日期改为升序' : '发布日期改为降序'"
+                          @click="sortReleaseDate">{{ releaseDateOrder === 'desc' ? '↓' : releaseDateOrder === 'asc' ? '↑' : '↕' }}</button>
+                      </span>
                       <div class="listing-filter-controls">
                         <button type="button" class="listing-filter-button" :aria-label="(col.filterLabel || col.label) + '筛选'"
                           aria-haspopup="dialog" @click="openFilter(col)">{{ filters[col.key].length ? '已选 ' + filters[col.key].length : '全部' }}</button>
@@ -4681,6 +4686,11 @@
         ];
         const filters = ref(Object.fromEntries(columns.map(col => [col.key, []])));
         const excluded = ref({});
+        const releaseDateOrder = ref('');
+        function sortReleaseDate() {
+          releaseDateOrder.value = releaseDateOrder.value === 'desc' ? 'asc' : 'desc';
+          refresh(1);
+        }
         const filterDialog = ref(null), filterColumn = ref(null), filterSearch = ref('');
         const filterOptions = ref([]), filterDraft = ref([]), filterLoading = ref(false), filterError = ref('');
         let filterGeneration = 0;
@@ -4713,6 +4723,10 @@
           loading.value = true;
           try {
             const query = new URLSearchParams({offset:(nextPage - 1) * 25});
+            if (releaseDateOrder.value) {
+              query.set('sort', 'release_date');
+              query.set('order', releaseDateOrder.value);
+            }
             for (const [key, values] of Object.entries(filters.value)) {
               if (!values.length) continue;
               for (const value of values) query.append(key, value);
@@ -4863,7 +4877,7 @@
         });
         Vue.onUnmounted(() => { generation++; closeFilter(); clearInterval(timer); });
         return {items, rows, active, latest, current, detail, taskProgress, collectedTotal, pending, error, selected, page, resultTotal, historyPage, total,
-          loading, busy, waitReason, filters, excluded, running, labels, columns, refresh, invert, select, start, control, changeHistory,
+          loading, busy, waitReason, filters, excluded, running, labels, columns, releaseDateOrder, sortReleaseDate, refresh, invert, select, start, control, changeHistory,
           filterDialog, filterColumn, filterSearch, visibleOptions, filterDraft, filterLoading, filterError, optionLabel, openFilter, closeFilter, saveFilter,
           formatTime, triggerLabel, progressText, schedule, scheduleDraft, scheduleDialog, openSchedule, saveSchedule,
           deleteDialog, deletion, openDelete, deleteTask, dialogError};

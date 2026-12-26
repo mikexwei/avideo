@@ -394,6 +394,11 @@ def results(conn, task_id, filters):
                            actors=names, tags=tags, release_date=release_date, series=series, metadata_pending=not versions and item['metadata_json'] is None,
                            metadata=metadata or None,
                            versions=[{k: v for k, v in version.items() if k not in ('names', 'tags', 'title_zh', 'title_jp', 'metadata')} for version in versions]))
+    if filters.get('sort') == 'release_date':
+        dated = [item for item in output if item['release_date']]
+        undated = [item for item in output if not item['release_date']]
+        dated.sort(key=lambda item: item['release_date'], reverse=filters.get('order') != 'asc')
+        output = dated + undated
     return output
 
 

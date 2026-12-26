@@ -601,3 +601,29 @@ def test_release_date_and_series_use_local_db_and_support_filters(tmp_path):
                 assert client.get(url, query_string=filters).get_json()['items'][0]['code'] == 'LOCAL-001'
             assert client.get(url, query_string={'series':'来源系列','exact_series':'1','exclude_series':'1'}).get_json()['result_total'] == 2
             assert client.get(url, query_string={'release_date':'2025-12-01','exact_release_date':'1','series':'本地系列'}).get_json()['result_total'] == 0
+
+
+def test_release_date_sort_is_global_stable_and_keeps_missing_dates_last(tmp_path):
+    from core.javdb_listing import save_detail
+    path = tmp_path / 'date-sort.db'
+    with sqlite3.connect(path) as conn:
+        _init_full_schema(conn)
+    store = RuntimeStore(path)
+    with store.connect(write=True) as conn:
+        store.submit(KIND, task_id='sort', connection=conn)
+        codes = ['EMPTY-001', 'EARLY-001', 'LATE-001', 'LATE-002']
+        save_page(conn, 'sort', 1, {'items': [entry(code) for code in codes], 'has_next': False})
+        conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id='sort'")
+        for code, date in [('EARLY-001','2025-01-01'), ('LATE-001','2026-12-01'), ('LATE-002','2026-12-01')]:
+            save_detail(conn, code, {'actors': [], 'tags': [], 'metadata': {'release_date':date,'series':'测试系列'}})
+    with patch('web.backend.admin_api.store', return_value=store):
+        client = app.test_client()
+        for url in ('/api/tasks/sort', '/api/tasks/javdb-listing/results'):
+            for order, expected in [('desc',['LATE-001','LATE-002','EARLY-001','EMPTY-001']), ('asc',['EARLY-001','LATE-001','LATE-002','EMPTY-001'])]:
+                query = {'sort':'release_date','order':order}
+                assert [r['code'] for r in client.get(url,query_string=query).get_json()['items']] == expected
+                for offset in (0,1):
+                    data = client.get(url,query_string={**query,'limit':1,'offset':offset}).get_json()
+                    assert data['items'][0]['code'] == expected[offset]
+                    assert data['result_total'] == 4
+                assert client.get(url,query_string={**query,'series':'测试系列','exact_series':'1'}).get_json()['result_total'] == 3
