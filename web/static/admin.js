@@ -176,7 +176,7 @@ function mountAdmin(root) {
     else if (service.state === 'starting') status = '服务启动中';
     else if (service.current_id) status = '正在执行命令';
     else if (seconds) status = '冷却中';
-    else if (service.state === 'hourly_limit') status = '本小时额度已用尽';
+    else if (service.state === 'hourly_limit') status = '本小时抓取额度已用尽，仍可打开浏览器并登录';
     element('balance-state').textContent = !stale && seconds ? `${status} · 冷却剩余 ${seconds} 秒` : status;
   }
 

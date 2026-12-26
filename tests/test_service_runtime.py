@@ -326,14 +326,43 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.store.get(task_id)['status'], 'WAITING')
 
     def test_forced_command_obeys_persisted_cooldown_after_restart(self):
-        task_id = self.store.submit('login_status', forced=True)
+        task_id = self.store.submit('video', 'RBD-001', forced=True)
         self.consumer.tick()
         self.store.set_settings('browser', {'next_allowed_at': time.time() + 60})
         self.assertFalse(self.service.tick())
         restarted = BrowserConsumer(RuntimeStore(self.path), self.browser)
         self.assertFalse(restarted.tick())
-        self.browser.check_login.assert_not_called()
+        self.browser.scrape.assert_not_called()
         self.assertEqual(self.store.get(task_id)['status'], 'WAITING')
+
+    def test_login_controls_bypass_quota_and_cooldown_after_restart(self):
+        self.browser.open_login.return_value = True
+        start = int(datetime(2026, 10, 12, 14, tzinfo=BROWSER_TIMEZONE).timestamp())
+        with self.store.connect(write=True) as conn:
+            conn.execute('INSERT INTO browser_quota(effective_at,profile_json) VALUES (?,?)',
+                         (start, json.dumps({'limits': [0] * 24})))
+        with patch('time.time', return_value=start + 1):
+            self.store.set_settings('browser', {'next_allowed_at': start + 600})
+            _, scrape = self.dispatch('video', 'RBD-001')
+            for kind in ('open_login', 'login_status'):
+                with self.subTest(kind=kind):
+                    task_id = self.store.submit(kind)
+                    self.consumer.tick()
+                    restarted = BrowserConsumer(RuntimeStore(self.path), self.browser)
+                    self.assertTrue(restarted.tick())
+                    self.consumer.tick()
+                    self.assertEqual(self.store.get(task_id)['status'], 'DONE')
+                    self.assertIsNone(self.store.reserve_browser_access(kind, 30))
+            self.browser.open_login.assert_called_once()
+            self.browser.check_login.assert_called_once()
+            self.browser.scrape.assert_not_called()
+            self.assertEqual(self.store.command(scrape['id'])['attempt'], 0)
+            self.assertEqual(self.store.settings('browser')['next_allowed_at'], start + 600)
+            with self.store.connect() as conn:
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM browser_access').fetchone()[0], 0)
+            self.store.set_settings('browser', {'next_allowed_at': 0})
+            self.assertFalse(restarted.tick())
+            self.assertEqual(self.store.service('browser')['state'], 'hourly_limit')
 
     def test_cooldown_is_checked_before_quota_when_reserving_access(self):
         start = int(datetime(2026, 10, 12, 14, tzinfo=BROWSER_TIMEZONE).timestamp())
@@ -342,19 +371,19 @@ class RuntimeTests(unittest.TestCase):
                          (start, json.dumps({'limits': [8] * 24})))
         with patch('time.time', return_value=start + 1) as clock:
             self.assertIsNone(self.store.reserve_browser_access('refresh', 30))
-            task_id = self.store.submit('login_status', forced=True)
+            task_id = self.store.submit('video', 'RBD-001', forced=True)
             self.consumer.tick()
             self.assertFalse(self.service.tick())
             self.assertEqual(self.store.service('browser')['state'], 'cooling_down')
             self.assertEqual(self.store.reserve_browser_access('refresh', 30), start + 31)
-            self.assertEqual(self.store.reserve_browser_access('login_status', 30), start + 31)
+            self.assertEqual(self.store.reserve_browser_access('video', 30), start + 31)
             with self.store.connect() as conn:
                 self.assertEqual(conn.execute('SELECT COUNT(*) FROM browser_access').fetchone()[0], 1)
             self.assertEqual(self.store.get(task_id)['status'], 'WAITING')
-            self.browser.check_login.assert_not_called()
+            self.browser.scrape.assert_not_called()
             clock.return_value = start + 31
             self.assertTrue(self.service.tick())
-            self.browser.check_login.assert_called_once()
+            self.browser.scrape.assert_called_once()
 
     def test_browser_rechecks_deleted_target_before_network_access(self):
         task_id, _ = self.dispatch('video', 'RBD-001')
@@ -779,7 +808,7 @@ class RuntimeTests(unittest.TestCase):
 
             clock.return_value = peak + 1
             self.assertIsNone(self.store.reserve_browser_access('refresh', 1))
-            _, command = self.dispatch()
+            _, command = self.dispatch('video', 'RBD-001')
             clock.return_value = peak + 5
             self.assertFalse(self.service.tick())
             self.assertEqual(self.store.command(command['id'])['status'], 'PENDING')
@@ -796,7 +825,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertIsNone(response['hours'][15]['used'])
             clock.return_value = peak + 3600
             self.assertTrue(self.service.tick())
-            self.browser.check_login.assert_called_once()
+            self.browser.scrape.assert_called_once()
 
             dst = client.get('/api/admin/browser/usage?date=2026-11-01').get_json()['hours']
             self.assertEqual(len(dst), 25)
@@ -1329,10 +1358,10 @@ manager.run_service(sys.argv[3])
     def test_browser_allows_login_control_while_paused_but_preserves_cooldown(self):
         task_id, command = self.dispatch()
         self.store.service('browser', paused=1)
-        self.store.set_settings('browser', {'next_allowed_at': time.time() + 50})
-        self.assertFalse(self.service.tick())
-        self.store.set_settings('browser', {'next_allowed_at': 0})
+        deadline = time.time() + 50
+        self.store.set_settings('browser', {'next_allowed_at': deadline})
         self.assertTrue(self.service.tick())
+        self.assertEqual(self.store.settings('browser')['next_allowed_at'], deadline)
         self.consumer.tick()
         self.assertEqual(self.store.get(task_id)['status'], 'DONE')
         self.assertTrue(self.store.service('browser')['paused'])

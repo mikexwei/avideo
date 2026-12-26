@@ -6,6 +6,7 @@ import time
 import uuid
 
 from core.browser_service import BrowserBlocked, BrowserService
+from core.browser_queue import BROWSER_CONTROL_KINDS
 from core.scraper.video_scraper import ScrapeInterrupted
 from core.task_policy import TargetChanged, validate_command
 
@@ -61,21 +62,24 @@ class BrowserConsumer:
             session = dict(session_open=opened, session_logged_in=logged_in, session_generation=control['generation'])
             if any(settings.get(key) != value for key, value in session.items()):
                 self.store.set_settings('browser', session)
-        if time.time() < settings['next_allowed_at']:
-            self.store.update_status(control, state='cooling_down', message=settings.get('cooldown_reason', '等待统一冷却结束'), current_id=None)
-            return False
-        if self.store.browser_quota_until():
-            self.store.update_status(control, state='hourly_limit', message='本小时访问额度已用尽', current_id=None)
-            return False
-        command = self.store.claim_command('browser', self.owner, kinds=self.kinds, control_only=bool(control['paused']))
+        cooling_down = time.time() < settings['next_allowed_at']
+        quota_until = self.store.browser_quota_until()
+        command = self.store.claim_command('browser', self.owner, kinds=self.kinds,
+                                           control_only=bool(control['paused'] or cooling_down or quota_until))
         if not command:
+            if cooling_down:
+                self.store.update_status(control, state='cooling_down', message=settings.get('cooldown_reason', '等待统一冷却结束'), current_id=None)
+                return False
+            if quota_until:
+                self.store.update_status(control, state='hourly_limit', message='本小时抓取额度已用尽，仍可打开浏览器并登录', current_id=None)
+                return False
             if not control['paused']:
                 self.store.update_status(control, state='idle', current_id=None)
             elif control['state'] not in ('waiting_login', 'waiting_verification'):
                 self.store.update_status(control, state='paused', current_id=None)
             return False
         self.current = command
-        self.store.service('browser', state='scraping', current_id=command['id'])
+        self.store.service('browser', state='checking_login' if command['kind'] in BROWSER_CONTROL_KINDS else 'scraping', current_id=command['id'])
         try:
             payload = validate_command(self.store, command)
             if command['kind'] == 'javdb_listing_detail':

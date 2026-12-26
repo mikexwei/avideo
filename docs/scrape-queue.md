@@ -66,7 +66,7 @@ Both workflow and browser queues run scraping before JavDB listing collection, t
 
 Admin exposes seconds for `interval_min`, `interval_max`, `backoff_base` and `backoff_max`. Defaults are 32.5–107.5 seconds between command starts, with exponential failure backoff from 60 to 900 seconds. Existing scraper page stabilization waits also apply inside Browser Service. Page readiness timeouts remain technical waits.
 
-`next_allowed_at` is saved before browser access, so a crash or preemption preserves the interval. Updating parameters affects the next reservation and leaves the current deadline in force. All values must be finite, within 1–86400 seconds and have minimum no greater than maximum. Login walls or manual verification cannot be bypassed by priority.
+`next_allowed_at` is saved before browser access, so a crash or preemption preserves the interval. Updating parameters affects the next reservation and leaves the current deadline in force. All values must be finite, within 1–86400 seconds and have minimum no greater than maximum. Login walls or manual verification cannot be bypassed by priority. Browser opening/login controls (`open_login`, `login_status`) bypass scraping cooldown and hourly quotas; they neither consume quota nor change the scraping interval. Scraping and idle refresh remain subject to both limits.
 
 ## HTTP API
 

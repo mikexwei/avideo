@@ -90,6 +90,8 @@ class RuntimeStore(QueueStore):
                          (json.dumps(time.time()),))
 
     def reserve_browser_access(self, kind, interval):
+        if kind in BROWSER_CONTROL_KINDS:
+            return None
         with self.connect(write=True) as conn:
             now = time.time()
             settings = json.loads(conn.execute(
