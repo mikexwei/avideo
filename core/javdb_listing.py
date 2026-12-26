@@ -214,10 +214,11 @@ def local_codes(conn):
 
 
 def pending_detail(conn, source_id, failed=()):
+    local = local_codes(conn)
     rows = conn.execute("""SELECT i.code, i.url FROM javdb_listing_items i JOIN scrape_tasks t ON t.id=i.task_id
         WHERE i.metadata_json IS NULL AND t.status IN (?, ?, ?, ?, ?)
         ORDER BY i.task_id=? DESC, i.rowid""", (*TERMINAL, source_id))
-    excluded = set(failed)
+    excluded = local.union(failed)
     return next((row for row in rows if row['code'] not in excluded), None)
 
 
@@ -253,13 +254,18 @@ def local_versions(conn, codes):
     from dal.db_manager import _to_simplified
 
     versions = {}
-    for row in conn.execute('SELECT id,code,title_zh,title_jp FROM videos WHERE deleted=0 ORDER BY id'):
+    for row in conn.execute('SELECT * FROM videos WHERE deleted=0 ORDER BY id'):
         key = base_code(row['code'])
         if key not in codes:
             continue
         version = versions.setdefault(key, {}).setdefault(row['code'], {
             'code': row['code'], 'title_zh': row['title_zh'], 'title_jp': row['title_jp'], 'tags': set(), 'actors': set(), 'names': set(),
         })
+        fields = ('title_jp', 'title_zh', 'release_date', 'duration', 'maker', 'publisher', 'series', 'score', 'cover_path')
+        metadata = version.setdefault('metadata', {'code': row['code']})
+        values = dict(row)
+        for field in fields:
+            metadata[field] = metadata.get(field) or values.get(field) or (0.0 if field == 'score' else '')
         version['title_zh'] = version['title_zh'] or row['title_zh']
         version['title_jp'] = version['title_jp'] or row['title_jp']
     for code, tag in conn.execute("""SELECT DISTINCT v.code,t.name FROM videos v
@@ -282,6 +288,7 @@ def local_versions(conn, codes):
             item['actors'] = sorted(item['actors'])
             item['names'] = sorted(item['names'])
             item['tags'] = sorted(tags)
+            item['metadata'].update(actors=','.join(item['actors']), categories=','.join(item['tags']))
     return versions
 
 
@@ -360,9 +367,9 @@ def results(conn, task_id, filters):
                 and matches('title', [title, item['title']]) and matches('tag', tags + original_tags)):
             continue
         output.append(dict(code=item['code'], url=item['url'], page=item['page'], in_db=bool(versions), title=title,
-                           actors=names, tags=tags, metadata_pending=item['metadata_json'] is None,
-                           metadata=json.loads(item['metadata_json']) if item['metadata_json'] else None,
-                           versions=[{k: v for k, v in version.items() if k not in ('names', 'tags', 'title_zh', 'title_jp')} for version in versions]))
+                           actors=names, tags=tags, metadata_pending=not versions and item['metadata_json'] is None,
+                           metadata=versions[0]['metadata'] if versions else (json.loads(item['metadata_json']) if item['metadata_json'] else None),
+                           versions=[{k: v for k, v in version.items() if k not in ('names', 'tags', 'title_zh', 'title_jp', 'metadata')} for version in versions]))
     return output
 
 

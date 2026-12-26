@@ -186,12 +186,14 @@ def test_collection_checkpoints_history_and_local_refresh(tmp_path):
         assert (result['status'], result['pages'], result['stop_reason']) == ('DONE', 3, 'history')
         assert [r['code'] for r in result['items']] == ['ABC-001', 'ABC-002', 'ABC-004']
         assert result['items'][0]['title'] == '本地标题'
+        assert not result['items'][0]['metadata_pending']
+        assert result['items'][0]['metadata']['title_zh'] == '本地标题'
         assert result['items'][0]['actors'] == ['演员译名']
         assert set(result['items'][0]['tags']) == {'硬字幕', '外挂 OCR 字幕', 'LTX 无码破解'}
         assert result['items'][1]['actors'] == ['演员译名', '未知演员']
         assert result['items'][1]['tags'] == ['类别 A', '类别 B']
         assert [call.args[0].split('/')[-1] for call in browser.collect_listing_detail.call_args_list] == [
-            'ABC-001', 'ABC-002', 'ABC-004', 'ABC-003',
+            'ABC-002', 'ABC-004', 'ABC-003',
         ]
         assert client.get(url, query_string={'actor': '演员原名', 'in_db': 'yes'}).get_json()['result_total'] == 1
         assert client.get(url, query_string={'subtitle': '硬字幕', 'uncensored': 'LTX 无码破解'}).get_json()['result_total'] == 0
@@ -364,7 +366,7 @@ def test_schedule_takes_next_quota_slot_and_backfill_resumes_after_other_work(tm
             assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (DETAIL_KIND,)).fetchone()[0] == 1
 
 
-def test_legacy_metadata_backfill_is_durable_and_includes_local_videos(tmp_path):
+def test_legacy_metadata_backfill_is_durable_and_reuses_local_videos(tmp_path):
     from core.javdb_listing import enqueue_legacy_details, pending_detail, save_detail, results
 
     path = tmp_path / 'legacy.db'
@@ -378,21 +380,25 @@ def test_legacy_metadata_backfill_is_durable_and_includes_local_videos(tmp_path)
     runtime = RuntimeStore(path)
     with runtime.connect(write=True) as conn:
         runtime.submit(KIND, task_id='old', connection=conn)
-        save_page(conn, 'old', 1, {'items': [entry('OLD-001')], 'has_next': False})
+        save_page(conn, 'old', 1, {'items': [entry('OLD-001'), entry('OLD-002')], 'has_next': False})
         conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id='old'")
         save_detail(conn, 'OLD-001', {'actors': ['旧演员'], 'tags': ['旧标签']})
     enqueue_legacy_details(runtime)
     enqueue_legacy_details(RuntimeStore(path))
     with runtime.connect(write=True) as conn:
         assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (DETAIL_KIND,)).fetchone()[0] == 1
-        assert pending_detail(conn, '')['code'] == 'OLD-001'
+        assert pending_detail(conn, '')['code'] == 'OLD-002'
+        local = results(conn, 'old', {})[0]
+        assert not local['metadata_pending']
+        assert local['metadata']['code'] == 'OLD-001-C'
+        assert local['metadata']['cover_path'] == ''
         assert json.loads(conn.execute('SELECT tags_json FROM javdb_listing_items').fetchone()[0]) == ['旧标签']
         full = dict(code='OLD-001', title_jp='完整标题', release_date='2026-01-01', duration='120',
                     maker='片商', publisher='发行商', series='系列', score=4.5,
                     categories='标签', actors='演员', cover_url='https://example.com/cover.jpg', cover_path='')
-        save_detail(conn, 'OLD-001', {'actors': ['演员'], 'tags': ['标签'], 'metadata': full})
+        save_detail(conn, 'OLD-002', {'actors': ['演员'], 'tags': ['标签'], 'metadata': full})
         assert pending_detail(conn, '') is None
-        assert results(conn, 'old', {})[0]['metadata'] == full
+        assert results(conn, 'old', {})[1]['metadata'] == full
         assert not results(conn, 'old', {})[0]['metadata_pending']
 
 
@@ -422,3 +428,28 @@ def test_strict_detail_parser_does_not_return_partial_metadata():
     page.locator.side_effect = ValueError('页面损坏')
     with pytest.raises(ValueError, match='页面损坏'):
         parse_detail_page(page, 'TEST-001', strict=True)
+
+
+def test_queued_detail_skips_network_if_video_has_been_imported(tmp_path):
+    path = tmp_path / 'imported.db'
+    with sqlite3.connect(path) as conn:
+        _init_full_schema(conn)
+    store = RuntimeStore(path)
+    with store.connect(write=True) as conn:
+        store.submit(KIND, task_id='listing', connection=conn)
+        save_page(conn, 'listing', 1, {'items': [entry('NEW-001')], 'has_next': False})
+        conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id='listing'")
+        task_id = store.submit(DETAIL_KIND, connection=conn)
+    task = store.claim_workflow('test')
+    command = store.dispatch(task, 'detail', 'browser', DETAIL_KIND,
+                             {'code': 'NEW-001', 'url': entry('NEW-001')['url']}, {})
+    with store.connect(write=True) as conn:
+        conn.execute("INSERT INTO videos(code,original_file_path) VALUES ('NEW-001-C','local.mp4')")
+    browser = MagicMock()
+    browser.session_status.return_value = (True, True)
+    service = BrowserConsumer(store, browser)
+    with patch.object(store, 'reserve_browser_access') as reserve:
+        assert service.tick()
+        reserve.assert_not_called()
+    browser.collect_listing_detail.assert_not_called()
+    assert store.command(command)['status'] == 'DONE'

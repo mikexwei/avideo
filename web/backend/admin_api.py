@@ -79,7 +79,7 @@ def register_admin_api(app, upload_share):
             count = conn.execute('SELECT COUNT(DISTINCT code) FROM javdb_listing_items').fetchone()[0]
             pending_codes = {row[0] for row in conn.execute(
                 'SELECT DISTINCT code FROM javdb_listing_items WHERE metadata_json IS NULL')}
-            pending = len(pending_codes)
+            pending = len(pending_codes - javdb_listing.local_codes(conn)) if pending_codes else 0
         return jsonify(items=[listing_summary(row) for row in rows], total=total, active=bool(active),
                        active_id=active['id'] if active else None, latest=listing_summary(latest) if latest else None,
                        collected_total=count, metadata_pending=pending, detail=detail_summary(detail, browser) if detail else None)
