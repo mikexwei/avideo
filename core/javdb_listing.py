@@ -9,6 +9,7 @@ from core.subtitle_policy import VERSION_SUFFIX, stored_subtitle
 
 KIND = 'javdb_listing'
 DETAIL_KIND = 'javdb_listing_detail'
+BACKFILL_KIND = 'javdb_listing_backfill'
 ACTIVE = ('PREPARING', 'PENDING', 'RUNNING', 'WAITING')
 TERMINAL = ('DONE', 'FAILED', 'SKIPPED', 'CANCELLED', 'SUSPENDED')
 SCHEDULE = 'javdb_listing_schedule'
@@ -20,9 +21,9 @@ def active_task(conn):
         AND status IN (?, ?, ?, ?) LIMIT 1""", (KIND, *ACTIVE)).fetchone()
 
 
-def active_detail(conn):
+def active_detail(conn, kind=DETAIL_KIND):
     return conn.execute("""SELECT * FROM scrape_tasks WHERE kind=? AND deleted=0 AND cancel_requested=0
-        AND status IN (?, ?, ?, ?) LIMIT 1""", (DETAIL_KIND, *ACTIVE)).fetchone()
+        AND status IN (?, ?, ?, ?) LIMIT 1""", (kind, *ACTIVE)).fetchone()
 
 
 def submit(runtime, conn, trigger):
@@ -213,17 +214,21 @@ def local_codes(conn):
     return {base_code(row[0]) for row in conn.execute('SELECT DISTINCT code FROM videos WHERE deleted=0')}
 
 
-def pending_detail(conn, source_id, failed=()):
+def pending_detail(conn, source_id, failed=(), *, max_rowid=None):
     local = local_codes(conn)
     rows = conn.execute("""SELECT i.code, i.url FROM javdb_listing_items i JOIN scrape_tasks t ON t.id=i.task_id
         WHERE i.metadata_json IS NULL AND t.status IN (?, ?, ?, ?, ?)
-        ORDER BY i.task_id=? DESC, i.rowid""", (*TERMINAL, source_id))
+        AND (? IS NULL OR i.task_id=?) AND (? IS NULL OR i.rowid<=?)
+        ORDER BY i.task_id=? DESC, i.rowid""", (*TERMINAL, source_id or None, source_id, max_rowid, max_rowid, source_id))
     excluded = local.union(failed)
     return next((row for row in rows if row['code'] not in excluded), None)
 
 
 def enqueue_details(runtime, conn, source_id, paused=False):
-    if active_detail(conn) or not pending_detail(conn, source_id):
+    existing = conn.execute("""SELECT 1 FROM scrape_tasks WHERE kind=? AND deleted=0
+        AND cancel_requested=0 AND status IN (?, ?, ?, ?)
+        AND json_extract(payload_json,'$.source_id')=?""", (DETAIL_KIND, *ACTIVE, source_id)).fetchone()
+    if existing or not pending_detail(conn, source_id):
         return
     task_id = runtime.submit(DETAIL_KIND, payload={'source_id': source_id}, priority=-100,
                              connection=conn)
@@ -232,15 +237,29 @@ def enqueue_details(runtime, conn, source_id, paused=False):
 
 
 def enqueue_legacy_details(runtime):
-    """Queue the metadata upgrade once; failed tasks remain available for retry."""
-    key = 'javdb_listing_full_metadata_v1'
+    """Split the old mixed queue once, preserving its durable continuation."""
+    key = 'javdb_listing_split_backfill_v2'
     with runtime.connect(write=True) as conn:
         if conn.execute('SELECT 1 FROM scrape_settings WHERE key=?', (key,)).fetchone():
             return
         if active_task(conn):
             return
-        if pending_detail(conn, ''):
-            enqueue_details(runtime, conn, '')
+        cutoff = conn.execute('SELECT COALESCE(MAX(rowid),0) FROM javdb_listing_items').fetchone()[0]
+        mixed = conn.execute("""SELECT * FROM scrape_tasks WHERE kind=? AND deleted=0
+            AND cancel_requested=0 AND status IN (?, ?, ?, ?)""", (DETAIL_KIND, *ACTIVE)).fetchall()
+        for task in mixed:
+            payload = json.loads(task['payload_json'])
+            source_id = payload.get('source_id')
+            payload.update(source_id=None, max_rowid=cutoff)
+            conn.execute('UPDATE scrape_tasks SET kind=?,payload_json=?,priority=-200 WHERE id=?',
+                         (BACKFILL_KIND, json.dumps(payload), task['id']))
+            conn.execute("""UPDATE dependency_commands SET kind=?,priority=-200
+                WHERE task_id=? AND kind=? AND status IN ('PENDING','RUNNING')""",
+                         (BACKFILL_KIND, task['id'], DETAIL_KIND))
+            if source_id:
+                enqueue_details(runtime, conn, source_id, task['paused'])
+        if not active_detail(conn, BACKFILL_KIND) and pending_detail(conn, None, max_rowid=cutoff):
+            runtime.submit(BACKFILL_KIND, payload={'max_rowid': cutoff}, priority=-200, connection=conn)
         conn.execute('INSERT INTO scrape_settings(key,value_json) VALUES (?,?)', (key, 'true'))
 
 

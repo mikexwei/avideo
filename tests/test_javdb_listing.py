@@ -8,7 +8,7 @@ import pytest
 from core.browser_queue import BROWSER_TIMEZONE, RuntimeStore
 from core.browser_consumer import BrowserConsumer
 from core.event_consumer import Consumer
-from core.javdb_listing import DETAIL_KIND, KIND, SCHEDULE, list_url, read_page, save_page, schedule_due
+from core.javdb_listing import BACKFILL_KIND, DETAIL_KIND, KIND, SCHEDULE, list_url, read_page, save_page, schedule_due
 from tests.test_add_video_api import _init_full_schema
 from web.backend.app import app
 
@@ -174,11 +174,12 @@ def test_collection_checkpoints_history_and_local_refresh(tmp_path):
         assert consumer.tick()
         assert store.get(task)['status'] == 'DONE'
         browser.collect_listing_detail.assert_not_called()
-        for _ in range(24):
+        consumer.next_listing_schedule_check = 0
+        for _ in range(40):
             consumer.tick()
             service.tick()
             detail = client.get('/api/tasks').get_json()['detail']
-            if detail['status'] == 'DONE':
+            if detail['status'] == 'DONE' and client.get('/api/tasks').get_json()['backfill']['status'] == 'DONE':
                 break
         consumer.pool.shutdown()
         assert [call.args for call in browser.collect_listing_page.call_args_list] == [(1,), (2,), (3,)]
@@ -351,19 +352,20 @@ def test_schedule_takes_next_quota_slot_and_backfill_resumes_after_other_work(tm
         assert consumer.tick()
         assert store.get(actor_id)['status'] == 'DONE'
 
-        for _ in range(8):
+        for _ in range(20):
             clock.return_value += 110
             service.tick()
             consumer.tick()
-            if store.get(queued['id'])['status'] == 'DONE':
-                break
+            with store.connect() as conn:
+                if not conn.execute("SELECT 1 FROM scrape_tasks WHERE kind IN (?,?) AND status<>'DONE'", (DETAIL_KIND, BACKFILL_KIND)).fetchone():
+                    break
         consumer.pool.shutdown()
         assert store.get(queued['id'])['status'] == 'DONE'
         assert [call.args for call in browser.collect_listing_detail.call_args_list] == [
             (entry('OLD-001')['url'],), (entry('NEW-002')['url'],),
         ]
         with store.connect() as conn:
-            assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (DETAIL_KIND,)).fetchone()[0] == 1
+            assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (DETAIL_KIND,)).fetchone()[0] == 2
 
 
 def test_legacy_metadata_backfill_is_durable_and_reuses_local_videos(tmp_path):
@@ -386,7 +388,7 @@ def test_legacy_metadata_backfill_is_durable_and_reuses_local_videos(tmp_path):
     enqueue_legacy_details(runtime)
     enqueue_legacy_details(RuntimeStore(path))
     with runtime.connect(write=True) as conn:
-        assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (DETAIL_KIND,)).fetchone()[0] == 1
+        assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (BACKFILL_KIND,)).fetchone()[0] == 1
         assert pending_detail(conn, '')['code'] == 'OLD-002'
         local = results(conn, 'old', {})[0]
         assert not local['metadata_pending']
@@ -458,14 +460,14 @@ def test_queued_detail_skips_network_if_video_has_been_imported(tmp_path):
 def test_scraping_precedes_listing_and_detail_in_both_queues(tmp_path):
     store = RuntimeStore(tmp_path / 'order.db')
     ids = {}
-    for kind, priority in ((DETAIL_KIND, 9999), (KIND, 9999), ('video', -1000)):
+    for kind, priority in ((BACKFILL_KIND, 99999), (DETAIL_KIND, 9999), (KIND, 9999), ('video', -1000)):
         ids[kind] = store.submit(kind, priority=priority)
-    for kind in ('video', KIND, DETAIL_KIND):
+    for kind in ('video', KIND, DETAIL_KIND, BACKFILL_KIND):
         task = store.claim_workflow('test')
         assert task['id'] == ids[kind]
         store.dispatch(task, 'request', 'browser', kind, {}, {})
-    for kind in ('video', KIND, DETAIL_KIND):
-        command = store.claim_command('browser', 'test', kinds=('video', KIND, DETAIL_KIND))
+    for kind in ('video', KIND, DETAIL_KIND, BACKFILL_KIND):
+        command = store.claim_command('browser', 'test', kinds=('video', KIND, DETAIL_KIND, BACKFILL_KIND))
         assert command['kind'] == kind
         store.publish(command, 'DONE', {})
         # Allow the next type to run after the result is acknowledged.
@@ -474,6 +476,7 @@ def test_scraping_precedes_listing_and_detail_in_both_queues(tmp_path):
 
 
 @pytest.mark.parametrize('current_kind,next_kind,interrupt', [
+    (BACKFILL_KIND, DETAIL_KIND, True), (DETAIL_KIND, BACKFILL_KIND, False),
     (KIND, 'video', True), (DETAIL_KIND, 'video', True),
     (DETAIL_KIND, KIND, True), ('video', KIND, False), (KIND, DETAIL_KIND, False),
 ])
@@ -504,5 +507,69 @@ def test_listing_without_browser_request_does_not_block_scraping(tmp_path):
     task = store.claim_workflow('test')
     command_id = store.dispatch(task, 'request', 'browser', 'video', {}, {})
     store.submit(KIND)
-    command = store.claim_command('browser', 'test', kinds=('video', KIND, DETAIL_KIND))
+    command = store.claim_command('browser', 'test', kinds=('video', KIND, DETAIL_KIND, BACKFILL_KIND))
     assert command['id'] == command_id
+
+
+def test_split_migration_preserves_continuation_and_limits_each_scope(tmp_path):
+    from core.javdb_listing import enqueue_details, enqueue_legacy_details, pending_detail, save_detail
+
+    path = tmp_path / 'split.db'
+    with sqlite3.connect(path) as conn:
+        _init_full_schema(conn)
+    store = RuntimeStore(path)
+    with store.connect(write=True) as conn:
+        store.submit(KIND, task_id='old', connection=conn)
+        save_page(conn, 'old', 1, {'items': [entry('OLD-001')], 'has_next': False})
+        conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id='old'")
+        mixed_id = store.submit(DETAIL_KIND, payload={'source_id': 'old'}, connection=conn)
+    mixed = store.claim_workflow('test')
+    command_id = store.dispatch(mixed, 'request', 'browser', DETAIL_KIND,
+                                {'code': 'OLD-001', 'url': entry('OLD-001')['url']},
+                                {'phase': 'detail', 'completed': 7, 'current_code': 'OLD-001'})
+    enqueue_legacy_details(store)
+    enqueue_legacy_details(store)
+    migrated = store.get(mixed_id)
+    assert migrated['kind'] == BACKFILL_KIND
+    assert json.loads(migrated['checkpoint_json'])['completed'] == 7
+    assert store.command(command_id)['kind'] == BACKFILL_KIND
+    assert store.command(command_id)['id'] == command_id
+    cutoff = json.loads(migrated['payload_json'])['max_rowid']
+    with store.connect(write=True) as conn:
+        store.submit(KIND, task_id='new', connection=conn)
+        save_page(conn, 'new', 1, {'items': [entry('NEW-001')], 'has_next': False})
+        conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id='new'")
+        enqueue_details(store, conn, 'new')
+        assert pending_detail(conn, 'new')['code'] == 'NEW-001'
+        assert pending_detail(conn, None, max_rowid=cutoff)['code'] == 'OLD-001'
+        save_detail(conn, 'OLD-001', {'actors': [], 'tags': [], 'metadata': {'title_jp': '完整'}})
+        assert pending_detail(conn, None, max_rowid=cutoff) is None
+        assert pending_detail(conn, 'new')['code'] == 'NEW-001'
+        assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (BACKFILL_KIND,)).fetchone()[0] == 1
+    store.cancel_task(mixed_id)
+    with store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM scrape_tasks WHERE kind=? AND status='PENDING'", (DETAIL_KIND,)).fetchone()[0] == 2
+
+    assert store.retry_task(mixed_id) == mixed_id
+    retried = store.get(mixed_id)
+    assert retried['kind'] == BACKFILL_KIND
+    assert json.loads(retried['payload_json'])['max_rowid'] == cutoff
+    with patch('web.backend.admin_api.store', return_value=store):
+        client = app.test_client()
+        data = client.get('/api/tasks').get_json()
+        assert data['backfill']['id'] == mixed_id
+        assert data['detail']['id'] != mixed_id
+        assert client.post('/api/tasks/' + mixed_id + '/pause').status_code == 200
+        assert store.get(mixed_id)['paused']
+        assert not store.get(data['detail']['id'])['paused']
+
+
+def test_pending_new_detail_workflow_blocks_historical_browser_command(tmp_path):
+    store = RuntimeStore(tmp_path / 'new-before-old.db')
+    store.submit(BACKFILL_KIND)
+    task = store.claim_workflow('test')
+    old_command = store.dispatch(task, 'request', 'browser', BACKFILL_KIND, {}, {})
+    new_id = store.submit(DETAIL_KIND, priority=-9999)
+    assert store.claim_command('browser', 'test', kinds=(DETAIL_KIND, BACKFILL_KIND)) is None
+    store.cancel_task(new_id)
+    assert store.claim_command('browser', 'test', kinds=(DETAIL_KIND, BACKFILL_KIND))['id'] == old_command

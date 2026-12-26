@@ -72,6 +72,9 @@ def register_admin_api(app, upload_share):
             detail = javdb_listing.active_detail(conn) or conn.execute("""SELECT * FROM scrape_tasks
                 WHERE kind=? AND deleted=0 ORDER BY created_at DESC,id DESC LIMIT 1""",
                 (javdb_listing.DETAIL_KIND,)).fetchone()
+            backfill = javdb_listing.active_detail(conn, javdb_listing.BACKFILL_KIND) or conn.execute("""SELECT * FROM scrape_tasks
+                WHERE kind=? AND deleted=0 ORDER BY created_at DESC,id DESC LIMIT 1""",
+                (javdb_listing.BACKFILL_KIND,)).fetchone()
             browser = conn.execute("SELECT state,message,current_id FROM service_state WHERE name='browser'").fetchone()
             latest = conn.execute("""SELECT * FROM scrape_tasks t WHERE kind=? AND (deleted=0 OR EXISTS (
                 SELECT 1 FROM javdb_listing_items i WHERE i.task_id=t.id))
@@ -82,7 +85,8 @@ def register_admin_api(app, upload_share):
             pending = len(pending_codes - javdb_listing.local_codes(conn)) if pending_codes else 0
         return jsonify(items=[listing_summary(row) for row in rows], total=total, active=bool(active),
                        active_id=active['id'] if active else None, latest=listing_summary(latest) if latest else None,
-                       collected_total=count, metadata_pending=pending, detail=detail_summary(detail, browser) if detail else None)
+                       collected_total=count, metadata_pending=pending, detail=detail_summary(detail, browser) if detail else None,
+                       backfill=detail_summary(backfill, browser) if backfill else None)
 
     @api.post('/api/tasks/javdb-listing')
     def start_listing():
@@ -133,7 +137,7 @@ def register_admin_api(app, upload_share):
     def control_listing(task_id, action):
         runtime = store()
         task = runtime.get(task_id)
-        if not task or task['deleted'] or task['kind'] not in (javdb_listing.KIND, javdb_listing.DETAIL_KIND):
+        if not task or task['deleted'] or task['kind'] not in (javdb_listing.KIND, javdb_listing.DETAIL_KIND, javdb_listing.BACKFILL_KIND):
             return jsonify(error='任务不存在'), 404
         if action == 'stop':
             runtime.cancel_task(task_id)

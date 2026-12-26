@@ -175,7 +175,7 @@ class RuntimeStore(QueueStore):
             row = conn.execute("""SELECT * FROM scrape_tasks WHERE status='PENDING'
                 AND kind NOT IN ('ltx','ltx_preview') AND deleted=0 AND cancel_requested=0 AND paused=0 AND next_run_at<=?
                 AND (?=0 OR kind IN (?,?))
-                ORDER BY CASE WHEN kind='javdb_listing_detail' THEN 2 WHEN kind='javdb_listing' THEN 1 ELSE 0 END,
+                ORDER BY CASE WHEN kind='javdb_listing_backfill' THEN 3 WHEN kind='javdb_listing_detail' THEN 2 WHEN kind='javdb_listing' THEN 1 ELSE 0 END,
                     forced DESC,priority DESC,queued_at,id LIMIT 1""", (time.time(), int(control_only), *BROWSER_CONTROL_KINDS)).fetchone()
             if row is None:
                 return None
@@ -225,8 +225,9 @@ class RuntimeStore(QueueStore):
                 AND c.kind IN ({placeholders})
                 AND t.execution_id=c.execution_id AND t.status='WAITING' AND t.cancel_requested=0 AND t.deleted=0 AND t.paused=0
                 AND (?=0 OR c.kind IN (?,?))
-                AND (c.service<>'browser' OR c.kind<>'javdb_listing_detail' OR NOT EXISTS (
-                    SELECT 1 FROM scrape_tasks listing WHERE listing.kind='javdb_listing'
+                AND (c.service<>'browser' OR c.kind NOT IN ('javdb_listing_detail','javdb_listing_backfill') OR NOT EXISTS (
+                    SELECT 1 FROM scrape_tasks listing WHERE (listing.kind='javdb_listing' OR
+                        (c.kind='javdb_listing_backfill' AND listing.kind='javdb_listing_detail'))
                     AND (listing.status IN ('PENDING','RUNNING') OR
                         (listing.status='WAITING' AND EXISTS (
                             SELECT 1 FROM dependency_results r
@@ -236,7 +237,7 @@ class RuntimeStore(QueueStore):
                     AND listing.cancel_requested=0 AND listing.next_run_at<=?))
                 ORDER BY CASE WHEN c.service<>'browser' THEN 2
                     WHEN c.kind IN ('login_status','open_login') THEN 0 WHEN c.kind='javdb_listing' THEN 2
-                    WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 1 END,
+                    WHEN c.kind='javdb_listing_detail' THEN 3 WHEN c.kind='javdb_listing_backfill' THEN 4 ELSE 1 END,
                     c.priority DESC,c.created_at,c.id LIMIT 1''', (service, now, *kinds, int(control_only), *BROWSER_CONTROL_KINDS, now)).fetchone()
             if row is None:
                 return None
@@ -325,9 +326,9 @@ class RuntimeStore(QueueStore):
             row = conn.execute('SELECT * FROM scrape_tasks WHERE id=?', (task_id,)).fetchone()
             if not row or row['kind'] in ('ltx', 'ltx_preview'):
                 raise ValueError('任务不可重试')
-            if row['kind'] == 'javdb_listing_detail':
+            if row['kind'] in ('javdb_listing_detail','javdb_listing_backfill'):
                 from core.javdb_listing import active_detail
-                active = active_detail(conn)
+                active = active_detail(conn, row['kind'])
                 if active and active['id'] != task_id:
                     raise ValueError('已有补录任务在运行')
             checkpoint = json.loads(row['checkpoint_json'])
@@ -348,7 +349,7 @@ class RuntimeStore(QueueStore):
                 checkpoint.pop('waiting_command', None)
                 if checkpoint.get('phase') in ('direct', 'actor_asset'):
                     checkpoint['phase'] = 'start'
-                if row['kind'] == 'javdb_listing_detail':
+                if row['kind'] in ('javdb_listing_detail','javdb_listing_backfill'):
                     checkpoint.pop('failed', None)
                     checkpoint.pop('current_code', None)
                 conn.execute("""UPDATE scrape_tasks SET status='PENDING',execution_id=?,checkpoint_json=?,cancel_requested=0,paused=0,

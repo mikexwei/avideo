@@ -205,4 +205,5 @@ class BrowserService:
         'open_login': lambda service, _: service.browser.open_login(),
         'javdb_listing': listing_page,
         'javdb_listing_detail': listing_detail,
+        'javdb_listing_backfill': listing_detail,
     }

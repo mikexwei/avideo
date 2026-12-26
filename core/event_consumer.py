@@ -176,7 +176,7 @@ class Consumer:
         conn.execute("UPDATE scrape_tasks SET checkpoint_json=? WHERE id=? AND status='RUNNING'",
                      (json.dumps(state, ensure_ascii=False), task['id']))
 
-    def advance_listing_detail(self, task, state, source_id):
+    def advance_listing_detail(self, task, state, source_id, max_rowid=None):
         failed = state.setdefault('failed', [])
         if 'response' in state:
             response = state.pop('response')
@@ -195,10 +195,10 @@ class Consumer:
             self.commit_phase(task, state, apply)
             return
         with self.store.connect() as conn:
-            item = javdb_listing.pending_detail(conn, source_id, failed)
+            item = javdb_listing.pending_detail(conn, source_id, failed, max_rowid=max_rowid)
         if item:
             state.update(phase='detail', index=state.get('index', 0) + 1, current_code=item['code'])
-            self.request(task, state, 'browser', javdb_listing.DETAIL_KIND, {'url': item['url'], 'code': item['code']})
+            self.request(task, state, 'browser', task['kind'], {'url': item['url'], 'code': item['code']})
         elif failed:
             self.store.finish(task['id'], 'FAILED', error=f'{len(failed)} 个番号补录失败')
         else:
@@ -213,8 +213,8 @@ class Consumer:
         if kind == javdb_listing.KIND:
             self.advance_listing(task, state)
             return
-        if kind == javdb_listing.DETAIL_KIND:
-            self.advance_listing_detail(task, state, payload.get('source_id'))
+        if kind in (javdb_listing.DETAIL_KIND, javdb_listing.BACKFILL_KIND):
+            self.advance_listing_detail(task, state, payload.get('source_id'), payload.get('max_rowid'))
             return
         if kind == 'daily_finalize':
             self.advance_daily(task, state, payload)

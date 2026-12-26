@@ -26,7 +26,7 @@ class BrowserConsumer:
             raise ScrapeInterrupted('浏览器服务退出')
         if self.current:
             validate_command(self.store, self.current)
-            rank = {'login_status': 0, 'open_login': 0, 'javdb_listing': 2, 'javdb_listing_detail': 3}
+            rank = {'login_status': 0, 'open_login': 0, 'javdb_listing': 2, 'javdb_listing_detail': 3, 'javdb_listing_backfill': 4}
             current_rank = rank.get(self.current['kind'], 1)
             kinds = self.kinds
             placeholders = ','.join('?' for _ in kinds)
@@ -38,10 +38,12 @@ class BrowserConsumer:
                     AND c.kind IN ({placeholders}) AND (
                         CASE WHEN c.kind IN ('login_status','open_login') THEN 0
                             WHEN c.kind='javdb_listing' THEN 2
-                            WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 1 END < ?
+                            WHEN c.kind='javdb_listing_detail' THEN 3
+                            WHEN c.kind='javdb_listing_backfill' THEN 4 ELSE 1 END < ?
                         OR (CASE WHEN c.kind IN ('login_status','open_login') THEN 0
                             WHEN c.kind='javdb_listing' THEN 2
-                            WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 1 END = ? AND c.priority>?)) LIMIT 1""",
+                            WHEN c.kind='javdb_listing_detail' THEN 3
+                            WHEN c.kind='javdb_listing_backfill' THEN 4 ELSE 1 END = ? AND c.priority>?)) LIMIT 1""",
                     (time.time(), *kinds, current_rank, current_rank, self.current['priority'])).fetchone()
             if urgent:
                 raise ScrapeInterrupted('让出浏览器给高优先级命令')
@@ -82,7 +84,7 @@ class BrowserConsumer:
         self.store.service('browser', state='checking_login' if command['kind'] in BROWSER_CONTROL_KINDS else 'scraping', current_id=command['id'])
         try:
             payload = validate_command(self.store, command)
-            if command['kind'] == 'javdb_listing_detail':
+            if command['kind'] in ('javdb_listing_detail', 'javdb_listing_backfill'):
                 from core.javdb_listing import local_codes
                 with self.store.connect() as conn:
                     missing = conn.execute('SELECT 1 FROM javdb_listing_items WHERE code=? AND metadata_json IS NULL',
