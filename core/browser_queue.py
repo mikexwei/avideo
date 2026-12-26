@@ -173,7 +173,7 @@ class RuntimeStore(QueueStore):
             row = conn.execute("""SELECT * FROM scrape_tasks WHERE status='PENDING'
                 AND kind NOT IN ('ltx','ltx_preview') AND deleted=0 AND cancel_requested=0 AND paused=0 AND next_run_at<=?
                 AND (?=0 OR kind IN (?,?))
-                ORDER BY CASE WHEN kind='javdb_listing_detail' THEN 2 WHEN kind='javdb_listing' THEN 0 ELSE 1 END,
+                ORDER BY CASE WHEN kind='javdb_listing_detail' THEN 2 WHEN kind='javdb_listing' THEN 1 ELSE 0 END,
                     forced DESC,priority DESC,queued_at,id LIMIT 1""", (time.time(), int(control_only), *BROWSER_CONTROL_KINDS)).fetchone()
             if row is None:
                 return None
@@ -223,7 +223,7 @@ class RuntimeStore(QueueStore):
                 AND c.kind IN ({placeholders})
                 AND t.execution_id=c.execution_id AND t.status='WAITING' AND t.cancel_requested=0 AND t.deleted=0 AND t.paused=0
                 AND (?=0 OR c.kind IN (?,?))
-                AND (c.service<>'browser' OR c.kind IN ('login_status','open_login','javdb_listing') OR NOT EXISTS (
+                AND (c.service<>'browser' OR c.kind<>'javdb_listing_detail' OR NOT EXISTS (
                     SELECT 1 FROM scrape_tasks listing WHERE listing.kind='javdb_listing'
                     AND (listing.status IN ('PENDING','RUNNING') OR
                         (listing.status='WAITING' AND EXISTS (
@@ -233,8 +233,8 @@ class RuntimeStore(QueueStore):
                     AND listing.paused=0 AND listing.deleted=0
                     AND listing.cancel_requested=0 AND listing.next_run_at<=?))
                 ORDER BY CASE WHEN c.service<>'browser' THEN 2
-                    WHEN c.kind IN ('login_status','open_login') THEN 0 WHEN c.kind='javdb_listing' THEN 1
-                    WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 2 END,
+                    WHEN c.kind IN ('login_status','open_login') THEN 0 WHEN c.kind='javdb_listing' THEN 2
+                    WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 1 END,
                     c.priority DESC,c.created_at,c.id LIMIT 1''', (service, now, *kinds, int(control_only), *BROWSER_CONTROL_KINDS, now)).fetchone()
             if row is None:
                 return None

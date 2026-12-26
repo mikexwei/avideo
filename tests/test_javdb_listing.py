@@ -453,3 +453,56 @@ def test_queued_detail_skips_network_if_video_has_been_imported(tmp_path):
         reserve.assert_not_called()
     browser.collect_listing_detail.assert_not_called()
     assert store.command(command)['status'] == 'DONE'
+
+
+def test_scraping_precedes_listing_and_detail_in_both_queues(tmp_path):
+    store = RuntimeStore(tmp_path / 'order.db')
+    ids = {}
+    for kind, priority in ((DETAIL_KIND, 9999), (KIND, 9999), ('video', -1000)):
+        ids[kind] = store.submit(kind, priority=priority)
+    for kind in ('video', KIND, DETAIL_KIND):
+        task = store.claim_workflow('test')
+        assert task['id'] == ids[kind]
+        store.dispatch(task, 'request', 'browser', kind, {}, {})
+    for kind in ('video', KIND, DETAIL_KIND):
+        command = store.claim_command('browser', 'test', kinds=('video', KIND, DETAIL_KIND))
+        assert command['kind'] == kind
+        store.publish(command, 'DONE', {})
+        # Allow the next type to run after the result is acknowledged.
+        with store.connect(write=True) as conn:
+            conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id=?", (command['task_id'],))
+
+
+@pytest.mark.parametrize('current_kind,next_kind,interrupt', [
+    (KIND, 'video', True), (DETAIL_KIND, 'video', True),
+    (DETAIL_KIND, KIND, True), ('video', KIND, False), (KIND, DETAIL_KIND, False),
+])
+def test_browser_yields_according_to_task_type(tmp_path, current_kind, next_kind, interrupt):
+    from core.scraper.video_scraper import ScrapeInterrupted
+
+    store = RuntimeStore(tmp_path / 'preempt.db')
+    commands = []
+    for kind in (current_kind, next_kind):
+        store.submit(kind)
+        task = store.claim_workflow('test')
+        command_id = store.dispatch(task, 'request', 'browser', kind, {}, {})
+        commands.append(store.command(command_id))
+    with store.connect(write=True) as conn:
+        conn.execute("UPDATE dependency_commands SET status='RUNNING' WHERE id=?", (commands[0]['id'],))
+    service = BrowserConsumer(store, MagicMock())
+    service.current = commands[0]
+    if interrupt:
+        with pytest.raises(ScrapeInterrupted):
+            service.checkpoint()
+    else:
+        service.checkpoint()
+
+
+def test_listing_without_browser_request_does_not_block_scraping(tmp_path):
+    store = RuntimeStore(tmp_path / 'pending-listing.db')
+    store.submit('video')
+    task = store.claim_workflow('test')
+    command_id = store.dispatch(task, 'request', 'browser', 'video', {}, {})
+    store.submit(KIND)
+    command = store.claim_command('browser', 'test', kinds=('video', KIND, DETAIL_KIND))
+    assert command['id'] == command_id

@@ -25,19 +25,25 @@ class BrowserConsumer:
             raise ScrapeInterrupted('浏览器服务退出')
         if self.current:
             validate_command(self.store, self.current)
-            if self.current['kind'] not in ('javdb_listing', 'javdb_listing_detail'):
-                kinds = tuple(kind for kind in self.kinds if kind != 'javdb_listing_detail')
-                placeholders = ','.join('?' for _ in kinds)
-                with self.store.connect() as conn:
-                    urgent = conn.execute(f"""SELECT 1 FROM dependency_commands c JOIN scrape_tasks t ON t.id=c.task_id
-                        WHERE c.service='browser' AND c.status='PENDING' AND c.next_run_at<=?
-                        AND c.cancel_requested=0 AND t.execution_id=c.execution_id AND t.status='WAITING'
-                        AND t.cancel_requested=0 AND t.deleted=0 AND t.paused=0
-                        AND c.kind IN ({placeholders}) AND (c.priority>?
-                            OR (c.kind='javdb_listing' AND ? NOT IN ('login_status','open_login'))) LIMIT 1""",
-                        (time.time(), *kinds, self.current['priority'], self.current['kind'])).fetchone()
-                if urgent:
-                    raise ScrapeInterrupted('让出浏览器给高优先级命令')
+            rank = {'login_status': 0, 'open_login': 0, 'javdb_listing': 2, 'javdb_listing_detail': 3}
+            current_rank = rank.get(self.current['kind'], 1)
+            kinds = self.kinds
+            placeholders = ','.join('?' for _ in kinds)
+            with self.store.connect() as conn:
+                urgent = conn.execute(f"""SELECT 1 FROM dependency_commands c JOIN scrape_tasks t ON t.id=c.task_id
+                    WHERE c.service='browser' AND c.status='PENDING' AND c.next_run_at<=?
+                    AND c.cancel_requested=0 AND t.execution_id=c.execution_id AND t.status='WAITING'
+                    AND t.cancel_requested=0 AND t.deleted=0 AND t.paused=0
+                    AND c.kind IN ({placeholders}) AND (
+                        CASE WHEN c.kind IN ('login_status','open_login') THEN 0
+                            WHEN c.kind='javdb_listing' THEN 2
+                            WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 1 END < ?
+                        OR (CASE WHEN c.kind IN ('login_status','open_login') THEN 0
+                            WHEN c.kind='javdb_listing' THEN 2
+                            WHEN c.kind='javdb_listing_detail' THEN 3 ELSE 1 END = ? AND c.priority>?)) LIMIT 1""",
+                    (time.time(), *kinds, current_rank, current_rank, self.current['priority'])).fetchone()
+            if urgent:
+                raise ScrapeInterrupted('让出浏览器给高优先级命令')
 
     def progress(self, state, message):
         self.store.service('browser', state=state, message=message)

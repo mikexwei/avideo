@@ -62,7 +62,7 @@ Downloads and model calls use two bounded threads inside Consumer. They publish 
 
 The browser checks cancellation, execution version and the current film or actor snapshot at access checkpoints. Consumer rechecks the snapshot before applying results. Film snapshots include relations, so deletion, code changes, replacement, manual titles, actor changes or tag changes invalidate stale work. Such results remain visible in history. Re-request or retry after reviewing the changed target.
 
-Web work defaults to priority 0; automatic video/actor scans use -1000. Explicit highest-tier tasks use the former forced flag solely for ranking. Within a tier, larger numeric priority runs first and equal priorities use FIFO. A higher-priority command may preempt at browser checkpoints. It still waits for the reserved cooldown.
+Both workflow and browser queues run scraping before JavDB listing collection, then listing detail backfill. Browser login controls remain first. Listing work yields to scraping at checkpoints, and pending listings do not block scraping. Web work defaults to priority 0; automatic video/actor scans use -1000. Explicit highest-tier tasks use the former forced flag solely for ranking. Within a tier, larger numeric priority runs first and equal priorities use FIFO. A higher-priority command may preempt at browser checkpoints. It still waits for the reserved cooldown.
 
 Admin exposes seconds for `interval_min`, `interval_max`, `backoff_base` and `backoff_max`. Defaults are 32.5–107.5 seconds between command starts, with exponential failure backoff from 60 to 900 seconds. Existing scraper page stabilization waits also apply inside Browser Service. Page readiness timeouts remain technical waits.
 
