@@ -180,32 +180,33 @@ def save_page(conn, task_id, number, result):
         if previous:
             continue
         history = False
-        metadata = conn.execute("""SELECT actors_json, tags_json FROM javdb_listing_items
+        metadata = conn.execute("""SELECT actors_json, tags_json, metadata_json FROM javdb_listing_items
             WHERE code=? AND tags_json IS NOT NULL LIMIT 1""", (code,)).fetchone()
-        actors, tags = tuple(metadata) if metadata else (json.dumps(entry['actors'], ensure_ascii=False), None)
-        conn.execute("""INSERT OR IGNORE INTO javdb_listing_items(task_id,code,page,title,actors_json,url,tags_json)
-            VALUES (?,?,?,?,?,?,?)""", (task_id, code, number, entry['title'], actors, entry['url'], tags))
+        actors, tags, full = tuple(metadata) if metadata else (json.dumps(entry['actors'], ensure_ascii=False), None, None)
+        conn.execute("""INSERT OR IGNORE INTO javdb_listing_items(task_id,code,page,title,actors_json,url,tags_json,metadata_json)
+            VALUES (?,?,?,?,?,?,?,?)""", (task_id, code, number, entry['title'], actors, entry['url'], tags, full))
     return conn.total_changes - before, 'history' if history else None if result['has_next'] else 'last_page'
 
 
 def read_detail(page, url):
-    from core.scraper.video_scraper import _female_actor_names_from_block
+    from core.scraper.video_scraper import browser_operation, parse_detail_page
 
     if not valid_url(page.url, detail=True) or urlsplit(page.url).path != urlsplit(url).path:
         raise ValueError('JavDB 跳转到了其他详情页')
-    actors, tags = [], []
-    has_identity = False
+    code = None
     for block in page.locator('.movie-panel-info .panel-block').all():
         label = re.split(r'[:：]', block.inner_text(), maxsplit=1)[0].strip()
         if label in ('番號', '番号'):
-            has_identity = True
-        elif label in ('類別', '类别', '標籤', '标签'):
-            tags.extend(name.strip() for name in block.locator('.value a').all_inner_texts())
-        elif label in ('演員', '演员'):
-            actors.extend(_female_actor_names_from_block(block))
-    if not has_identity:
+            code = block.locator('span.value').inner_text().strip()
+            break
+    if not code:
         raise ValueError('无法识别 JavDB 详情页')
-    return {'actors': list(dict.fromkeys(filter(None, actors))), 'tags': list(dict.fromkeys(filter(None, tags)))}
+    with browser_operation():
+        data = parse_detail_page(page, code, strict=True)
+    if not data['title_jp']:
+        raise ValueError('JavDB 详情页缺少标题')
+    return {'actors': list(filter(None, data['actors'].split(','))),
+            'tags': list(filter(None, data['categories'].split(','))), 'metadata': data}
 
 
 def local_codes(conn):
@@ -213,11 +214,10 @@ def local_codes(conn):
 
 
 def pending_detail(conn, source_id, failed=()):
-    local = local_codes(conn)
     rows = conn.execute("""SELECT i.code, i.url FROM javdb_listing_items i JOIN scrape_tasks t ON t.id=i.task_id
-        WHERE i.tags_json IS NULL AND t.status IN (?, ?, ?, ?, ?)
+        WHERE i.metadata_json IS NULL AND t.status IN (?, ?, ?, ?, ?)
         ORDER BY i.task_id=? DESC, i.rowid""", (*TERMINAL, source_id))
-    excluded = local.union(failed)
+    excluded = set(failed)
     return next((row for row in rows if row['code'] not in excluded), None)
 
 
@@ -230,9 +230,23 @@ def enqueue_details(runtime, conn, source_id, paused=False):
         conn.execute('UPDATE scrape_tasks SET paused=1 WHERE id=?', (task_id,))
 
 
+def enqueue_legacy_details(runtime):
+    """Queue the metadata upgrade once; failed tasks remain available for retry."""
+    key = 'javdb_listing_full_metadata_v1'
+    with runtime.connect(write=True) as conn:
+        if conn.execute('SELECT 1 FROM scrape_settings WHERE key=?', (key,)).fetchone():
+            return
+        if active_task(conn):
+            return
+        if pending_detail(conn, ''):
+            enqueue_details(runtime, conn, '')
+        conn.execute('INSERT INTO scrape_settings(key,value_json) VALUES (?,?)', (key, 'true'))
+
+
 def save_detail(conn, code, result):
-    conn.execute("""UPDATE javdb_listing_items SET actors_json=?, tags_json=? WHERE code=?""",
-                 (json.dumps(result['actors'], ensure_ascii=False), json.dumps(result['tags'], ensure_ascii=False), code))
+    conn.execute("""UPDATE javdb_listing_items SET actors_json=?, tags_json=?, metadata_json=? WHERE code=?""",
+                 (json.dumps(result['actors'], ensure_ascii=False), json.dumps(result['tags'], ensure_ascii=False),
+                  json.dumps(result['metadata'], ensure_ascii=False) if result.get('metadata') else None, code))
 
 
 def local_versions(conn, codes):
@@ -346,7 +360,8 @@ def results(conn, task_id, filters):
                 and matches('title', [title, item['title']]) and matches('tag', tags + original_tags)):
             continue
         output.append(dict(code=item['code'], url=item['url'], page=item['page'], in_db=bool(versions), title=title,
-                           actors=names, tags=tags, metadata_pending=not versions and item['tags_json'] is None,
+                           actors=names, tags=tags, metadata_pending=item['metadata_json'] is None,
+                           metadata=json.loads(item['metadata_json']) if item['metadata_json'] else None,
                            versions=[{k: v for k, v in version.items() if k not in ('names', 'tags', 'title_zh', 'title_jp')} for version in versions]))
     return output
 

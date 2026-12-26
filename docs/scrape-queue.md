@@ -98,3 +98,10 @@ Before switching, stop the old Web and mixed worker at a safe boundary and back 
 For a failed local workflow, inspect its error and move journal, correct the target conflict or external dependency, then retry from Admin. File renaming refuses to overwrite an existing destination. Keep source, target and journal until reconciliation finishes.
 
 A code rollback alone cannot replay new waiting workflows through the former mixed worker. Before any rollback, stop both new services, preserve the current database and files, and reconcile in-flight workflows. The pre-migration backup is usable only when restoring it will not discard subsequent uploads, edits or file moves. After new business changes, perform a forward repair or reconcile those changes before using a backup.
+
+
+## JavDB full detail backfill
+
+Listing details use the same parser as video scraping and store the complete source metadata in `javdb_listing_items.metadata_json` (including the cover URL). The results API returns it as `metadata`. Parsing errors fail the request rather than marking a partial result complete. Existing actor/tag columns remain available for filtering and display.
+
+On the first unpaused Consumer scheduling check after upgrade, once any active listing finishes, a durable low-priority detail task is created for old rows without full metadata. Existing active detail tasks are reused. The one-time migration key is `javdb_listing_full_metadata_v1`; creating the task and recording the key share a transaction. Old tags are preserved until a successful result replaces them. Local-library matches are included. Saving a result updates all historical rows for that code, avoiding duplicate requests. Normal browser intervals, quotas, pause and restart recovery still apply. Failed codes remain incomplete; retry the detail task in Admin to resume them. No new list crawl is required.

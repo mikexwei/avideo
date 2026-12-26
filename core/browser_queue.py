@@ -34,6 +34,8 @@ class RuntimeStore(QueueStore):
             ''')
             if 'tags_json' not in {row['name'] for row in conn.execute('PRAGMA table_info(javdb_listing_items)')}:
                 conn.execute('ALTER TABLE javdb_listing_items ADD COLUMN tags_json TEXT')
+            if 'metadata_json' not in {row['name'] for row in conn.execute('PRAGMA table_info(javdb_listing_items)')}:
+                conn.execute('ALTER TABLE javdb_listing_items ADD COLUMN metadata_json TEXT')
             conn.executescript('''
                 CREATE INDEX IF NOT EXISTS javdb_listing_code ON javdb_listing_items(code);
                 CREATE TABLE IF NOT EXISTS service_state (

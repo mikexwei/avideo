@@ -73,12 +73,10 @@ class BrowserConsumer:
         try:
             payload = validate_command(self.store, command)
             if command['kind'] == 'javdb_listing_detail':
-                from core.javdb_listing import local_codes
                 with self.store.connect() as conn:
-                    missing = conn.execute('SELECT 1 FROM javdb_listing_items WHERE code=? AND tags_json IS NULL',
+                    missing = conn.execute('SELECT 1 FROM javdb_listing_items WHERE code=? AND metadata_json IS NULL',
                                            (payload['code'],)).fetchone()
-                    needs_detail = missing and payload['code'] not in local_codes(conn)
-                if not needs_detail:
+                if not missing:
                     self.store.publish(command, 'DONE', None)
                     return True
             # Reserve before any network access, so crashes and preemption retain the interval.

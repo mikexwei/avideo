@@ -537,6 +537,7 @@ class Consumer:
         if not paused and time.monotonic() >= self.next_listing_schedule_check:
             self.next_listing_schedule_check = time.monotonic() + 15
             self.migrate_listing_details()
+            javdb_listing.enqueue_legacy_details(self.store)
             javdb_listing.schedule_due(self.store)
         progressed = self.store.consume_result(kinds=BROWSER_CONTROL_KINDS if paused else RESULT_KINDS)
         if not paused and len(self.futures) < 2:

@@ -345,7 +345,7 @@ def _female_actor_names_from_block(block) -> list[str]:
     return [a.strip() for a in actors if a and a.strip()]
 
 
-def parse_detail_page(page: Page, code: str) -> Dict:
+def parse_detail_page(page: Page, code: str, *, strict=False) -> Dict:
     """在详情页提取所有元数据"""
     data = {
         'code': code,
@@ -416,6 +416,8 @@ def parse_detail_page(page: Page, code: str) -> Dict:
 
     except Exception as e:
         logger.error(f"❌ 解析详情页失败: {e}")
+        if strict:
+            raise
         return data
 
 def check_login_status(page: Page) -> bool:

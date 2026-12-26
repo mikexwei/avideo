@@ -146,7 +146,7 @@ def test_collection_checkpoints_history_and_local_refresh(tmp_path):
         {'items': [entry('ABC-004'), entry('ABC-003'), entry('ABC-004')], 'has_next': True},
         {'items': [entry('ABC-003')], 'has_next': True},
     ]
-    browser.collect_listing_detail.return_value = {'actors': ['演员原名', '未知演员'], 'tags': ['类别 A', '类别 B']}
+    browser.collect_listing_detail.return_value = {'actors': ['演员原名', '未知演员'], 'tags': ['类别 A', '类别 B'], 'metadata': {'title_jp': '完整标题'}}
     service = BrowserConsumer(store, browser)
     client = app.test_client()
     with patch('web.backend.admin_api.store', return_value=store), patch('web.backend.admin_api.ensure_worker'), \
@@ -174,7 +174,7 @@ def test_collection_checkpoints_history_and_local_refresh(tmp_path):
         assert consumer.tick()
         assert store.get(task)['status'] == 'DONE'
         browser.collect_listing_detail.assert_not_called()
-        for _ in range(16):
+        for _ in range(24):
             consumer.tick()
             service.tick()
             detail = client.get('/api/tasks').get_json()['detail']
@@ -191,7 +191,7 @@ def test_collection_checkpoints_history_and_local_refresh(tmp_path):
         assert result['items'][1]['actors'] == ['演员译名', '未知演员']
         assert result['items'][1]['tags'] == ['类别 A', '类别 B']
         assert [call.args[0].split('/')[-1] for call in browser.collect_listing_detail.call_args_list] == [
-            'ABC-002', 'ABC-004', 'ABC-003',
+            'ABC-001', 'ABC-002', 'ABC-004', 'ABC-003',
         ]
         assert client.get(url, query_string={'actor': '演员原名', 'in_db': 'yes'}).get_json()['result_total'] == 1
         assert client.get(url, query_string={'subtitle': '硬字幕', 'uncensored': 'LTX 无码破解'}).get_json()['result_total'] == 0
@@ -297,7 +297,7 @@ def test_schedule_takes_next_quota_slot_and_backfill_resumes_after_other_work(tm
         {'items': [entry('NEW-002'), entry('NEW-002')], 'has_next': True},
         {'items': [entry('OLD-001')], 'has_next': True},
     ]
-    browser.collect_listing_detail.return_value = {'actors': ['女优'], 'tags': ['类型']}
+    browser.collect_listing_detail.return_value = {'actors': ['女优'], 'tags': ['类型'], 'metadata': {'title_jp': '完整标题'}}
     browser.actor.return_value = {}
     consumer = Consumer(store)
     service = BrowserConsumer(store, browser)
@@ -362,3 +362,63 @@ def test_schedule_takes_next_quota_slot_and_backfill_resumes_after_other_work(tm
         ]
         with store.connect() as conn:
             assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (DETAIL_KIND,)).fetchone()[0] == 1
+
+
+def test_legacy_metadata_backfill_is_durable_and_includes_local_videos(tmp_path):
+    from core.javdb_listing import enqueue_legacy_details, pending_detail, save_detail, results
+
+    path = tmp_path / 'legacy.db'
+    with sqlite3.connect(path) as conn:
+        _init_full_schema(conn)
+        conn.execute("INSERT INTO videos(code,original_file_path) VALUES ('OLD-001-C','local.mp4')")
+        conn.execute('''CREATE TABLE javdb_listing_items (
+            task_id TEXT NOT NULL, code TEXT NOT NULL, page INTEGER NOT NULL,
+            title TEXT NOT NULL, actors_json TEXT NOT NULL, url TEXT NOT NULL,
+            tags_json TEXT, PRIMARY KEY(task_id,code))''')
+    runtime = RuntimeStore(path)
+    with runtime.connect(write=True) as conn:
+        runtime.submit(KIND, task_id='old', connection=conn)
+        save_page(conn, 'old', 1, {'items': [entry('OLD-001')], 'has_next': False})
+        conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id='old'")
+        save_detail(conn, 'OLD-001', {'actors': ['旧演员'], 'tags': ['旧标签']})
+    enqueue_legacy_details(runtime)
+    enqueue_legacy_details(RuntimeStore(path))
+    with runtime.connect(write=True) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM scrape_tasks WHERE kind=?', (DETAIL_KIND,)).fetchone()[0] == 1
+        assert pending_detail(conn, '')['code'] == 'OLD-001'
+        assert json.loads(conn.execute('SELECT tags_json FROM javdb_listing_items').fetchone()[0]) == ['旧标签']
+        full = dict(code='OLD-001', title_jp='完整标题', release_date='2026-01-01', duration='120',
+                    maker='片商', publisher='发行商', series='系列', score=4.5,
+                    categories='标签', actors='演员', cover_url='https://example.com/cover.jpg', cover_path='')
+        save_detail(conn, 'OLD-001', {'actors': ['演员'], 'tags': ['标签'], 'metadata': full})
+        assert pending_detail(conn, '') is None
+        assert results(conn, 'old', {})[0]['metadata'] == full
+        assert not results(conn, 'old', {})[0]['metadata_pending']
+
+
+def test_detail_uses_shared_parser_and_rejects_partial_results():
+    from core.javdb_listing import read_detail
+
+    page = MagicMock()
+    page.url = 'https://javdb.com/v/test'
+    block = MagicMock()
+    block.inner_text.return_value = '番号: TEST-001'
+    block.locator.return_value.inner_text.return_value = 'TEST-001'
+    page.locator.return_value.all.return_value = [block]
+    full = dict(title_jp='标题', actors='演员一,演员二', categories='标签一,标签二', score=4.5)
+    with patch('core.scraper.video_scraper.parse_detail_page', return_value=full) as parser:
+        result = read_detail(page, page.url)
+        parser.assert_called_once_with(page, 'TEST-001', strict=True)
+        assert result == {'actors': ['演员一', '演员二'], 'tags': ['标签一', '标签二'], 'metadata': full}
+    with patch('core.scraper.video_scraper.parse_detail_page', side_effect=ValueError('解析失败')):
+        with pytest.raises(ValueError, match='解析失败'):
+            read_detail(page, page.url)
+
+
+def test_strict_detail_parser_does_not_return_partial_metadata():
+    from core.scraper.video_scraper import parse_detail_page
+
+    page = MagicMock()
+    page.locator.side_effect = ValueError('页面损坏')
+    with pytest.raises(ValueError, match='页面损坏'):
+        parse_detail_page(page, 'TEST-001', strict=True)
