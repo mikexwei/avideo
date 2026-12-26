@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import tempfile
 import time
@@ -10,7 +11,8 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory, url_for
+from flask import (Flask, Response, abort, jsonify, render_template, request, send_file,
+                   send_from_directory, stream_with_context, url_for)
 from werkzeug.utils import secure_filename
 
 from config import DB_PATH, MEDIA_LIBRARIES
@@ -441,6 +443,23 @@ def api_upload_part():
     return jsonify({'ok': True, 'name': safe_name})
 
 
+def upload_share(code):
+    key = request.headers.get('X-AVideo-Share-Key')
+    if not key or not code:
+        return {}
+    try:
+        expected = (Path.home() / '.config/avideo/share.key').read_bytes().strip()
+    except OSError:
+        return {}
+    if not secrets.compare_digest(key.encode(), expected):
+        return {}
+    video = get_video_by_code(code)
+    if not video or video['code'] != code or video.get('deleted'):
+        return {}
+    token = entry_gate.issue_video_share(code, video['id'])
+    return {'share_url': url_for('shared_video', token=token, _external=True)}
+
+
 @app.post('/api/videos/add-manual')
 def api_add_manual():
     payload = request.get_json(silent=True) if request.is_json else None
@@ -547,7 +566,7 @@ def api_add_manual():
     except OSError:
         pass
 
-    return jsonify({'codes': [code]})
+    return jsonify(codes=[code], **upload_share(code))
 
 
 @app.post('/api/videos/<string:code>/finalize-rename')
@@ -744,7 +763,7 @@ def api_video_rescrape(code: str):
 from web.backend.scrape_api import register_scrape_api
 from web.backend.admin_api import register_admin_api
 register_scrape_api(app)
-register_admin_api(app)
+register_admin_api(app, upload_share)
 
 
 @app.get('/api/jobs/<string:job_id>/stream')
@@ -756,20 +775,29 @@ def api_job_stream(job_id: str):
         except ValueError:
             after = 0
 
+        def event_data(event):
+            if stored['kind'] == 'pipeline_auto' and event.get('step') == 'done':
+                event.update(upload_share(event.get('code')))
+            return json.dumps(event, ensure_ascii=False)
+
+        @stream_with_context
         def durable_events():
             cursor = after
             last_ping = time.monotonic()
             while True:
                 for row in scrape_store().events(job_id, cursor):
                     cursor = row['id']
-                    yield f"id: {cursor}\ndata: {row['event_json']}\n\n"
-                    if json.loads(row['event_json']).get('step') in ('done', 'error'):
+                    event = json.loads(row['event_json'])
+                    yield f"id: {cursor}\ndata: {event_data(event)}\n\n"
+                    if event.get('step') in ('done', 'error'):
                         return
                 task = scrape_store().get(job_id)
                 if task['status'] in ('DONE', 'FAILED', 'SKIPPED', 'CANCELLED'):
                     event = {'step': 'done' if task['status'] == 'DONE' else 'error',
                              'status': task['status'].lower(), 'message': task['error'] or '任务已完成', 'code': task['code']}
-                    yield 'data: ' + json.dumps(event, ensure_ascii=False) + '\n\n'
+                    if task['kind'] == 'pipeline_auto' and task['status'] == 'DONE':
+                        event['code'] = json.loads(task['checkpoint_json']).get('code') or task['code']
+                    yield 'data: ' + event_data(event) + '\n\n'
                     return
                 if time.monotonic() - last_ping > 15:
                     yield 'data: {"step":"ping","status":"running","message":""}\n\n'
@@ -1247,7 +1275,7 @@ def api_video_replace(code: str):
     final_code = result.get('new_code') or code
     if additional_tags and not add_existing_tags_to_video(final_code, additional_tags):
         return jsonify({'error': 'failed to add tags'}), 500
-    return jsonify({'ok': True, **(get_video_by_code(final_code) or {})})
+    return jsonify({'ok': True, **(get_video_by_code(final_code) or {}), **upload_share(final_code)})
 
 
 @app.post('/api/videos/<string:code>/rename-file')
@@ -1597,12 +1625,26 @@ _TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), '..', 'templates')
 @app.before_request
 def hide_pages():
     path = request.path
-    if path == '/enter' or path.startswith('/api/'):
+    if path == '/enter' or request.endpoint == 'shared_video' or path.startswith('/api/'):
         return
     if path.startswith('/static/') and not path.endswith('.html'):
         return
     if not entry_gate.valid_session(request.cookies.get(entry_gate.COOKIE)):
         abort(404)
+
+
+@app.get('/share/<token>')
+def shared_video(token):
+    target = entry_gate.read_video_share(token)
+    if not target:
+        abort(404)
+    code, video_id = target
+    video = get_video_by_code(code)
+    if not video or video.get('deleted') or video['code'] != code or video['id'] != video_id:
+        abort(404)
+    return Response(render_template('shared_video.html', video=video), headers={
+        'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex',
+    })
 
 
 @app.get('/enter')

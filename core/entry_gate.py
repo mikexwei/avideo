@@ -13,6 +13,7 @@ from config import DB_PATH
 COOKIE = 'avideo_entry'
 SESSION_SECONDS = 3 * 3600
 TOKEN_SECONDS = 60
+SHARE_SECONDS = 10 * 60
 DEFAULT_CODE = '1171'
 
 
@@ -64,3 +65,15 @@ def valid_session(value):
     except BadSignature:
         return False
     return True
+
+
+def issue_video_share(code, video_id):
+    return _signer('video-share').dumps([code, video_id])
+
+
+def read_video_share(token):
+    try:
+        # TimedSerializer accepts an age equal to max_age.
+        return _signer('video-share').loads(token, max_age=SHARE_SECONDS - 1)
+    except BadSignature:
+        return None

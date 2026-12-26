@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% set title = video.title_zh or video.title_jp or video.title_zh_short or video.code %}
+  <title>{{ title }} · AVideo</title>
+  <link rel="stylesheet" href="/static/theme.css">
+  <style>
+    main { max-width: 960px; margin: 4vh auto; padding: 0 16px; }
+    h1 { font-size: var(--text-title); }
+    video { display: block; width: 100%; max-height: 70vh; background: black; border-radius: var(--radius); }
+    p { color: var(--muted); }
+    select { padding: 6px; color: var(--ink); background: var(--surface); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{{ title }}</h1>
+    {% set files = video.parts or [video] %}
+    <video controls playsinline preload="metadata"
+           {% if video.cover_path %}poster="{{ url_for('static', filename=video.cover_path) }}"{% endif %}
+           src="{{ url_for('api_video_stream', code=video.code, part=files[0].part) }}"></video>
+    {% if files|length > 1 %}
+    <p><label>分段
+      <select onchange="const player = document.querySelector('video'); player.src = this.value; player.play()">
+        {% for file in files %}
+        <option value="{{ url_for('api_video_stream', code=video.code, part=file.part) }}">{{ file.part }}</option>
+        {% endfor %}
+      </select>
+    </label></p>
+    {% endif %}
+    <p>{{ video.code }}{% if video.release_date %} · {{ video.release_date }}{% endif %}{% if video.maker %} · {{ video.maker }}{% endif %}</p>
+    {% if video.actors %}<p>{{ video.actors|map(attribute='name')|join(' · ') }}</p>{% endif %}
+    {% if video.tags %}<p>{{ video.tags|map(attribute='name')|join(' · ') }}</p>{% endif %}
+  </main>
+</body>
+</html>

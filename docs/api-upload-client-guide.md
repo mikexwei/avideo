@@ -8,7 +8,7 @@
 
 - 服务地址示例：`http://10.0.0.30:8000`
 - API 前缀：`/api`
-- 当前接口没有身份认证。只应在可信内网中使用。
+- 上传接口仅供可信内网使用。签发限时分享链接需要密钥，见第 12 节。
 - 单个上传请求最大为 50 GiB。
 - 文件内容使用原始 HTTP body 上传，不使用 Base64。
 - 新增影片是异步任务；替换影片是同步请求。
@@ -463,11 +463,28 @@ Accept: application/json
 
 ## 12. 客户端完成条件
 
-新增影片只有在 SSE 收到 `step: done` 后才算完成。响应中的 `code` 是最终番号，客户端应使用它生成详情页链接：
+自动新增以 SSE 的 `step: done` 或任务查询的 `status: DONE` 为准。`add-auto` 返回的 HTTP 202 仅表示任务已提交。
 
-```text
-http://10.0.0.30:8000/#/video/<code>
+### 免验证分享链接（10 分钟）
+
+上传应用的服务端读取 AVideo 服务器上 `~/.config/avideo/share.key` 中的密钥（去掉末尾换行），在下表所列的请求中加上请求头 `X-AVideo-Share-Key`。只在可信网络或 HTTPS 下传输密钥，切勿把密钥写入前端、链接或代码仓库。
+
+| 场景 | 带密钥的请求 | 读取 `share_url` 的位置 |
+|---|---|---|
+| 自动新增 | `GET /api/jobs/<job_id>/stream` | 最后的 `step: done` 事件 |
+| 自动新增（轮询） | `GET /api/jobs/<job_id>` | `status: DONE` 响应 |
+| 手动新增 | `POST /api/videos/add-manual` | 成功响应 |
+| 替换 | `POST /api/videos/<code>/replace` | 成功响应 |
+
+例如，自动上传完成后，可在上传应用的服务端用环境变量传入密钥并取得链接。
+
+```sh
+curl -fsS -H "X-AVideo-Share-Key: $AVIDEO_SHARE_KEY" "$BASE_URL/api/jobs/$JOB_ID" | jq -er '.share_url'
 ```
+
+直接把返回的 `share_url` 发给用户。请求使用的 AVideo 地址应能从用户设备访问。不要自行拼接 `/#/video/<code>`，该地址仍需通过入口验证。未提供密钥或密钥错误时，上传流程不变，响应省略 `share_url`。
+
+链接从签发起 10 分钟内可重复打开，仅展示该影片的只读详情和播放器，不建立片库会话。过期后再次打开返回 404。已开始的播放不会中断，原有媒体 API 的访问规则不变。使用密钥重新查询已完成的自动上传任务会签发新链接。
 
 替换影片在 `/replace` 返回 HTTP `200` 且 JSON 中 `ok: true` 后完成。响应中的 `code` 可能因标签选择发生变化，后续操作必须使用响应中的新番号。
 
@@ -478,7 +495,7 @@ http://10.0.0.30:8000/#/video/<code>
 - 异步任务状态持久化，可在服务重启后继续查询。
 - `add-auto` 一次只能处理一个番号组。
 - JavDB 刮削依赖服务端常驻浏览器状态。
-- 当前接口无认证、无 API key、无访问频率限制。
+- 上传本身无需认证。生成分享链接需要上述密钥。
 
 ## Three-process workflow update
 

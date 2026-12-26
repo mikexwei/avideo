@@ -17,7 +17,7 @@ from core.worker_client import ensure_worker, store
 from core.service_manager import control_service
 
 
-def register_admin_api(app):
+def register_admin_api(app, upload_share):
     api = Blueprint('admin', __name__)
 
     @api.before_request
@@ -416,7 +416,11 @@ def register_admin_api(app):
         if task is None or task['deleted']:
             return jsonify(error='任务不存在'), 404
         task['result'] = json.loads(task['result_json']) if task['result_json'] else None
-        return jsonify(task)
+        if task['kind'] == 'pipeline_auto' and task['status'] == 'DONE':
+            task.update(upload_share(json.loads(task['checkpoint_json']).get('code') or task['code']))
+        response = jsonify(task)
+        response.cache_control.no_store = True
+        return response
 
     @api.delete('/api/tasks/<task_id>')
     @api.delete('/api/admin/workflows/<task_id>')
