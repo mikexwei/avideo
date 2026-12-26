@@ -11,7 +11,7 @@
 - 上传接口仅供可信内网使用。签发限时分享链接需要密钥，见第 12 节。
 - 单个上传请求最大为 50 GiB。
 - 文件内容使用原始 HTTP body 上传，不使用 Base64。
-- 新增影片是异步任务；替换影片是同步请求。
+- 自动新增是异步任务。手动新增和替换同步返回结果。
 - 客户端应设置较长或无限的上传超时。
 
 本文中的 `BASE_URL`：
@@ -279,7 +279,13 @@ data: {"step":"done","status":"done","message":"全部完成","code":"IPVR-179-U
 
 `step == "ping"` 是保活消息，应忽略。
 
-客户端应在收到 `add-auto` 响应后立即连接 SSE。任务保存在服务进程内存中，服务重启后无法恢复任务或进度流。
+任务和事件会持久化。连接中断后可用 `Last-Event-ID` 请求头或 `?after=<事件 ID>` 续读，也可用 `GET /api/jobs/<job_id>` 查询任务状态。
+
+需要分享链接时，在连接 SSE 的请求中加入 `X-AVideo-Share-Key`，重连时也要携带。成功事件示例（链接已缩写）如下。
+
+```text
+data: {"step":"done","status":"done","message":"全部完成","code":"IPVR-179-U","share_url":"http://10.0.0.30:8000/share/<token>"}
+```
 
 ## 8. 替换已有影片
 
@@ -326,6 +332,7 @@ X-Tags: %5B%5D
 | `X-Dest-Name` | 是 | 上传文件名，替换时只读取扩展名。特殊字符需要 URL 编码 |
 | `X-File-Size` | 是 | 文件字节数，必须大于 0 |
 | `X-Part` | 多 part 必填 | 例如 `part2` |
+| `X-AVideo-Share-Key` | 否 | 需要限时分享链接时提供。成功后从响应顶层读取 `share_url` |
 | `X-Subtitle-Classification` | 建议 | 四种合法分类之一。省略时按上传文件番号后缀取默认值 |
 | `X-Uncensored-Leaked` | 是 | 破解无码为 `1` |
 | `X-Uncensored-Crack-Tag` | 建议 | 空或具体破解类型 |
@@ -370,15 +377,21 @@ groups = groupResults(results)
 for group in groups:
     if group.status == DELETED or group.hasError:
         reportAndSkip(group)
+        continue
     else if group.exists:
         for file in group.files sequentially:
-            replace(db_code=group.db_code, part=file.part, file=file)
+            result = replace(db_code=group.db_code, part=file.part, file=file, shareKey=key)
+            group.db_code = result.code
     else:
         upload_id = uuid()
         for file in group.files sequentially:
             uploadPart(upload_id, file)
         job_id = addAuto(upload_id, group.options)
-        waitForSSE(job_id)
+        result = waitForSSE(job_id, shareKey=key)
+    if result.share_url:
+        sendLink(result.share_url)
+    else:
+        reportMissingShareLink(group)
 ```
 
 ## 10. curl 示例
@@ -446,6 +459,7 @@ done
 | 状态 | 含义 | 客户端处理 |
 |---|---|---|
 | `200` | 成功 | 继续下一步 |
+| `202` | 自动新增已受理 | 保存 `job_id`，监听 SSE 或轮询任务 |
 | `400` | 参数、文件名、大小或标签错误 | 修正请求，不自动重试 |
 | `404` | 影片、任务或 part 不存在 | 重新执行检测 |
 | `409` | 路径或数据库目标冲突 | 停止并要求人工处理 |
@@ -476,17 +490,26 @@ Accept: application/json
 | 手动新增 | `POST /api/videos/add-manual` | 成功响应 |
 | 替换 | `POST /api/videos/<code>/replace` | 成功响应 |
 
-例如，自动上传完成后，可在上传应用的服务端用环境变量传入密钥并取得链接。
+**自动新增示例**。上传应用和 AVideo 运行在同一台 Mac、使用同一用户时，可以直接读取密钥文件。若部署在其他机器上，请通过应用的密钥配置注入 `AVIDEO_SHARE_KEY`，跳过第一行。沿用第 10 节的 `BASE_URL` 和 `JOB_ID`，在任务完成后执行以下命令。
 
 ```sh
-curl -fsS -H "X-AVideo-Share-Key: $AVIDEO_SHARE_KEY" "$BASE_URL/api/jobs/$JOB_ID" | jq -er '.share_url'
+AVIDEO_SHARE_KEY=$(cat "$HOME/.config/avideo/share.key")
+curl -fsS -H "X-AVideo-Share-Key: $AVIDEO_SHARE_KEY" "$BASE_URL/api/jobs/$JOB_ID" |
+  jq -er 'select(.status == "DONE") | .share_url // empty'
 ```
 
-直接把返回的 `share_url` 发给用户。请求使用的 AVideo 地址应能从用户设备访问。不要自行拼接 `/#/video/<code>`，该地址仍需通过入口验证。未提供密钥或密钥错误时，上传流程不变，响应省略 `share_url`。
+**手动新增示例**。带密钥的 `add-manual` 成功响应如下，链接已缩写。
 
-链接从签发起 10 分钟内可重复打开，仅展示该影片的只读详情和播放器，不建立片库会话。过期后再次打开返回 404。已开始的播放不会中断，原有媒体 API 的访问规则不变。使用密钥重新查询已完成的自动上传任务会签发新链接。
+```json
+{"codes":["WEST-001"],"share_url":"http://10.0.0.30:8000/share/<token>"}
+```
 
-替换影片在 `/replace` 返回 HTTP `200` 且 JSON 中 `ok: true` 后完成。响应中的 `code` 可能因标签选择发生变化，后续操作必须使用响应中的新番号。
+**交付与排错**
+
+- 直接把返回的 `share_url` 发给用户。请求使用的 AVideo 地址应能从用户设备访问。不要自行拼接 `/#/video/<code>`，该地址仍需通过入口验证。
+- 成功响应没有 `share_url` 时，请检查密钥和携带请求头的步骤。不要重复上传或替换文件。自动新增可用原 `job_id` 带密钥重新查询。
+- 链接从签发起 10 分钟内可重复打开，仅展示该影片的只读详情和播放器，不建立片库会话。过期后再次打开返回 404。已开始的播放不会中断，原有媒体 API 的访问规则不变。使用密钥重新查询已完成的自动上传任务会签发新链接。
+- 替换影片在 `/replace` 返回 HTTP `200` 且 JSON 中 `ok: true` 后完成。响应中的 `code` 可能因标签选择发生变化，后续操作必须使用响应中的新番号。
 
 ## 13. 已知限制
 
