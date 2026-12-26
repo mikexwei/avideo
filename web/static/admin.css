@@ -161,7 +161,7 @@
 .listing-card .listing-progress, .listing-card .listing-table-bar { margin-top: 14px; }
 .listing-card :is(.listing-bar, .listing-history-row) .actions { margin-top: 0; }
 .listing-table-scroll { margin-top: 8px; overflow-x: auto; border: 1px solid var(--line); border-radius: 9px; }
-.listing-table { width: 100%; min-width: 1020px; border-collapse: collapse; text-align: left; font-size: 12px; }
+.listing-table { width: 100%; min-width: 1260px; border-collapse: collapse; text-align: left; font-size: 12px; }
 .listing-table th { padding: 9px 10px; background: var(--subtle); vertical-align: top; }
 .listing-table td { padding: 8px 10px; border-top: 1px solid var(--line); vertical-align: top; line-height: 1.5; }
 .listing-table tbody tr:nth-child(even) { background: rgba(127, 127, 127, .06); }
@@ -194,3 +194,8 @@
 .listing-options { max-height: 45vh; overflow: auto; margin-top: 8px; }
 .listing-options .listing-checkbox { min-height: 36px; margin: 0; padding: 4px 6px; cursor: pointer; }
 .listing-options .listing-checkbox:hover { background: var(--subtle); }
+
+.listing-task-progress { flex: 1; min-width: 0; }
+.listing-task-progress progress { width: min(100%, 320px); height: 6px; margin-top: 6px; }
+.listing-col-release_date { min-width: 120px; }
+.listing-col-series { min-width: 150px; }

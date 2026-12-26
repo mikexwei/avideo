@@ -573,3 +573,31 @@ def test_pending_new_detail_workflow_blocks_historical_browser_command(tmp_path)
     assert store.claim_command('browser', 'test', kinds=(DETAIL_KIND, BACKFILL_KIND)) is None
     store.cancel_task(new_id)
     assert store.claim_command('browser', 'test', kinds=(DETAIL_KIND, BACKFILL_KIND))['id'] == old_command
+
+
+def test_release_date_and_series_use_local_db_and_support_filters(tmp_path):
+    from core.javdb_listing import results, save_detail
+    path = tmp_path / 'columns.db'
+    with sqlite3.connect(path) as conn:
+        _init_full_schema(conn)
+        conn.execute('ALTER TABLE videos ADD COLUMN release_date TEXT')
+        conn.execute('ALTER TABLE videos ADD COLUMN series TEXT')
+        conn.execute("INSERT INTO videos(code,original_file_path,release_date,series) VALUES ('LOCAL-001-C','local.mp4','2026-01-02','本地系列')")
+    store = RuntimeStore(path)
+    with store.connect(write=True) as conn:
+        store.submit(KIND, task_id='columns', connection=conn)
+        save_page(conn, 'columns', 1, {'items': [entry('LOCAL-001'), entry('REMOTE-001'), entry('EMPTY-001')], 'has_next': False})
+        conn.execute("UPDATE scrape_tasks SET status='DONE' WHERE id='columns'")
+        for code in ('LOCAL-001', 'REMOTE-001'):
+            save_detail(conn, code, {'actors': [], 'tags': [], 'metadata': {'release_date': '2025-12-01', 'series': '来源系列'}})
+    client = app.test_client()
+    with patch('web.backend.admin_api.store', return_value=store):
+        for url in ('/api/tasks/columns', '/api/tasks/javdb-listing/results'):
+            rows = client.get(url).get_json()['items']
+            assert [(r['release_date'], r['series']) for r in rows] == [('2026-01-02','本地系列'), ('2025-12-01','来源系列'), ('','')]
+            assert client.get(url, query_string={'filter_options':'release_date'}).get_json()['options'] == ['2025-12-01','2026-01-02']
+            assert client.get(url, query_string={'filter_options':'series'}).get_json()['options'] == ['本地系列','来源系列']
+            for filters in ({'release_date':'2026-01-02','exact_release_date':'1'}, {'series':'本地系列','exact_series':'1'}, {'release_date':'2026','series':'本地'}):
+                assert client.get(url, query_string=filters).get_json()['items'][0]['code'] == 'LOCAL-001'
+            assert client.get(url, query_string={'series':'来源系列','exact_series':'1','exclude_series':'1'}).get_json()['result_total'] == 2
+            assert client.get(url, query_string={'release_date':'2025-12-01','exact_release_date':'1','series':'本地系列'}).get_json()['result_total'] == 0

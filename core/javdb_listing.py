@@ -13,7 +13,7 @@ BACKFILL_KIND = 'javdb_listing_backfill'
 ACTIVE = ('PREPARING', 'PENDING', 'RUNNING', 'WAITING')
 TERMINAL = ('DONE', 'FAILED', 'SKIPPED', 'CANCELLED', 'SUSPENDED')
 SCHEDULE = 'javdb_listing_schedule'
-FILTER_COLUMNS = ('code', 'code_prefix', 'in_db', 'subtitle', 'uncensored', 'actor', 'title', 'tag')
+FILTER_COLUMNS = ('code', 'code_prefix', 'in_db', 'subtitle', 'uncensored', 'actor', 'title', 'tag', 'release_date', 'series')
 
 
 def active_task(conn):
@@ -385,9 +385,14 @@ def results(conn, task_id, filters):
         if not (matches('q', [item['code'], title, item['title']]) and matches('code', [item['code']])
                 and matches('title', [title, item['title']]) and matches('tag', tags + original_tags)):
             continue
+        metadata = versions[0]['metadata'] if versions else (json.loads(item['metadata_json']) if item['metadata_json'] else {})
+        release_date = metadata.get('release_date') or ''
+        series = metadata.get('series') or ''
+        if not matches('release_date', [release_date]) or not matches('series', [series]):
+            continue
         output.append(dict(code=item['code'], url=item['url'], page=item['page'], in_db=bool(versions), title=title,
-                           actors=names, tags=tags, metadata_pending=not versions and item['metadata_json'] is None,
-                           metadata=versions[0]['metadata'] if versions else (json.loads(item['metadata_json']) if item['metadata_json'] else None),
+                           actors=names, tags=tags, release_date=release_date, series=series, metadata_pending=not versions and item['metadata_json'] is None,
+                           metadata=metadata or None,
                            versions=[{k: v for k, v in version.items() if k not in ('names', 'tags', 'title_zh', 'title_jp', 'metadata')} for version in versions]))
     return output
 

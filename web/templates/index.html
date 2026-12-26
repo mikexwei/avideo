@@ -783,24 +783,25 @@
           累计 {{ collectedTotal }} 个<span v-if="pending"> · {{ pending }} 个待补详情</span>
           <span v-if="schedule.enabled"> · 每日 {{ schedule.times.join('、') }}（洛杉矶时间）</span>
         </p>
-        <div v-if="current" class="listing-bar listing-progress">
-          <p class="hint" role="status">{{ progressText(current) }}<span v-if="waitReason"> · {{ waitReason }}</span></p>
-          <div class="actions">
-            <button type="button" class="ui-button" :disabled="busy" @click="control(current.id, current.status === 'PAUSED' ? 'resume' : 'pause')">{{ current.status === 'PAUSED' ? '继续' : '暂停' }}</button>
-            <button type="button" class="ui-button" :disabled="busy" @click="control(current.id, 'stop')">停止</button>
+        <div v-for="entry in taskProgress" :key="entry.name" class="listing-bar listing-progress">
+          <div class="listing-task-progress">
+            <p class="hint" role="status">
+              <strong>{{ entry.name }}</strong> · {{ entry.task ? (labels[entry.task.status] || entry.task.status) : '暂无任务' }}
+              <template v-if="entry.task && entry.listing"> · {{ progressText(entry.task) }}</template>
+              <template v-else-if="entry.task"> · 已补 {{ entry.task.completed }} 个 · 剩余 {{ entry.task.remaining }} 个
+                <span v-if="entry.task.failed"> · {{ entry.task.failed }} 个失败</span>
+                <span v-if="entry.task.current_code && running.includes(entry.task.status)"> · {{ entry.task.current_code }}</span>
+              </template>
+              <span v-if="entry.task?.status === 'WAITING'"> · {{ entry.waitReason }}</span>
+            </p>
+            <progress v-if="entry.task && !entry.listing" :value="entry.task.completed"
+              :max="Math.max(1, entry.task.completed + entry.task.remaining + entry.task.failed)" :aria-label="entry.name + '进度'"></progress>
+            <p v-if="entry.task?.error" class="record-error">{{ entry.task.error }}</p>
           </div>
-        </div>
-        <div v-if="detail" class="listing-bar listing-progress">
-          <p class="hint" role="status">
-            补女优和标签 · {{ labels[detail.status] || detail.status }} · 已补 {{ detail.completed }} 个
-            <span v-if="detail.failed"> · {{ detail.failed }} 个失败</span>
-            <span v-if="detail.current_code"> · {{ detail.current_code }}</span>
-            <span v-if="detail.status === 'WAITING'"> · {{ detail.wait_reason || (current && current.status !== 'PAUSED' ? '等待列表采集' : '等待浏览器空闲') }}</span>
-          </p>
-          <div v-if="running.includes(detail.status)" class="actions">
-            <button type="button" class="ui-button" :disabled="busy" :aria-label="detail.status === 'PAUSED' ? '继续补录' : '暂停补录'"
-              @click="control(detail.id, detail.status === 'PAUSED' ? 'resume' : 'pause')">{{ detail.status === 'PAUSED' ? '继续' : '暂停' }}</button>
-            <button type="button" class="ui-button" :disabled="busy" aria-label="停止补录" @click="control(detail.id, 'stop')">停止</button>
+          <div v-if="entry.task && running.includes(entry.task.status)" class="actions">
+            <button type="button" class="ui-button" :disabled="busy" :aria-label="(entry.task.status === 'PAUSED' ? '继续' : '暂停') + entry.name"
+              @click="control(entry.task.id, entry.task.status === 'PAUSED' ? 'resume' : 'pause')">{{ entry.task.status === 'PAUSED' ? '继续' : '暂停' }}</button>
+            <button type="button" class="ui-button" :disabled="busy" :aria-label="'停止' + entry.name" @click="control(entry.task.id, 'stop')">停止</button>
           </div>
         </div>
         <p v-if="error" class="record-error" role="alert">{{ error }}</p>
@@ -837,9 +838,11 @@
                   <td><div v-for="v in row.versions" :key="v.code"><small v-if="row.versions.length > 1">{{ v.code }}</small>{{ v.uncensored.join('、') }}</div><span v-if="!row.in_db">—</span></td>
                   <td>{{ row.actors.join('、') || (row.metadata_pending ? '待采集' : '—') }}</td>
                   <td>{{ row.title || '—' }}</td>
+                  <td>{{ row.release_date || (row.metadata_pending ? '待采集' : '—') }}</td>
+                  <td>{{ row.series || (row.metadata_pending ? '待采集' : '—') }}</td>
                   <td><div v-if="row.tags.length" class="listing-tags"><span v-for="tag in row.tags" :key="tag">{{ tag }}</span></div><span v-else>{{ row.metadata_pending ? '待采集' : '—' }}</span></td>
                 </tr>
-                <tr v-if="!rows.length"><td colspan="7" class="listing-empty">{{ loading ? '正在读取…' : '没有匹配的采集结果' }}</td></tr>
+                <tr v-if="!rows.length"><td :colspan="columns.length" class="listing-empty">{{ loading ? '正在读取…' : '没有匹配的采集结果' }}</td></tr>
               </tbody>
             </table>
           </div>
@@ -4656,7 +4659,7 @@
         const route = VueRouter.useRoute(), router = VueRouter.useRouter();
         const selected = computed(() => String(route.query.task || ''));
         const items = ref([]), rows = ref([]), active = ref(false), error = ref('');
-        const latest = ref(null), current = ref(null), detail = ref(null), collectedTotal = ref(0), pending = ref(0);
+        const latest = ref(null), current = ref(null), detail = ref(null), backfill = ref(null), collectedTotal = ref(0), pending = ref(0);
         const page = ref(1), resultTotal = ref(0), historyPage = ref(1), total = ref(0);
         const loading = ref(false), busy = ref(false), waitReason = ref('');
         const schedule = ref({enabled:false, times:['03:00']}), scheduleDraft = ref({enabled:false, times:[]});
@@ -4672,6 +4675,8 @@
           {key:'uncensored', label:'DB 无码'},
           {key:'actor', label:'女优'},
           {key:'title', label:'标题'},
+          {key:'release_date', label:'发布日期'},
+          {key:'series', label:'系列'},
           {key:'tag', label:'标签'}
         ];
         const filters = ref(Object.fromEntries(columns.map(col => [col.key, []])));
@@ -4694,6 +4699,11 @@
         let timer, generation = 0, resultVersion = '', loadingTasks = false;
         const formatTime = timestamp => new Date(timestamp * 1000).toLocaleString('zh-CN', {hour12:false});
         const triggerLabel = trigger => trigger === 'scheduled' ? '定时触发' : '手动触发';
+        const taskProgress = computed(() => [
+          {name:'列表采集', task:current.value || latest.value, listing:true, waitReason:waitReason.value || '等待浏览器空闲'},
+          {name:'补充信息', task:detail.value, waitReason:detail.value?.wait_reason || (current.value ? '等待列表采集' : '等待浏览器空闲')},
+          {name:'Backfill', task:backfill.value, waitReason:backfill.value?.wait_reason || (current.value ? '等待列表采集' : detail.value && running.includes(detail.value.status) ? '等待补充信息' : '等待浏览器空闲')}
+        ]);
         function progressText(item) {
           const stage = item.current_code ? ' · 补充 ' + item.current_code : item.current_page ? ' · 第 ' + item.current_page + ' 页' : '';
           return '已处理 ' + item.pages + ' 页 · 采集 ' + item.collected + ' 个' + stage;
@@ -4766,7 +4776,8 @@
             collectedTotal.value = data.collected_total;
             pending.value = data.metadata_pending;
             detail.value = data.detail;
-            const version = [data.collected_total, data.metadata_pending, data.latest?.id, data.latest?.collected, data.total].join(':');
+            backfill.value = data.backfill;
+            const version = [data.collected_total, data.metadata_pending, data.detail?.completed, data.backfill?.completed, data.latest?.id, data.latest?.collected, data.total].join(':');
             if (!loading.value && resultVersion !== version) {
               resultVersion = version;
               await refresh();
@@ -4792,7 +4803,7 @@
           finally { busy.value = false; }
         }
         async function control(id, action) {
-          if (action === 'stop' && !window.confirm(id === detail.value?.id ? '停止补录？已保存的数据会保留。' : '停止采集？已保存的数据会保留。')) return;
+          if (action === 'stop' && !window.confirm([detail.value?.id, backfill.value?.id].includes(id) ? '停止补全？已保存的数据会保留。' : '停止采集？已保存的数据会保留。')) return;
           busy.value = true;
           error.value = '';
           try {
@@ -4851,7 +4862,7 @@
           timer = setInterval(() => { if (!document.hidden && !busy.value) load(); }, 5000);
         });
         Vue.onUnmounted(() => { generation++; closeFilter(); clearInterval(timer); });
-        return {items, rows, active, latest, current, detail, collectedTotal, pending, error, selected, page, resultTotal, historyPage, total,
+        return {items, rows, active, latest, current, detail, taskProgress, collectedTotal, pending, error, selected, page, resultTotal, historyPage, total,
           loading, busy, waitReason, filters, excluded, running, labels, columns, refresh, invert, select, start, control, changeHistory,
           filterDialog, filterColumn, filterSearch, visibleOptions, filterDraft, filterLoading, filterError, optionLabel, openFilter, closeFilter, saveFilter,
           formatTime, triggerLabel, progressText, schedule, scheduleDraft, scheduleDialog, openSchedule, saveSchedule,

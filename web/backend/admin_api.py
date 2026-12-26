@@ -43,7 +43,7 @@ def register_admin_api(app, upload_share):
                     pages=state.get('pages', 0), collected=state.get('collected', 0),
                     stop_reason=state.get('stop_reason'))
 
-    def detail_summary(row, browser):
+    def detail_summary(row, browser, conn):
         state = json.loads(row['checkpoint_json'])
         status = row['status']
         wait_reason = None
@@ -54,8 +54,15 @@ def register_admin_api(app, upload_share):
                 status = 'RUNNING'
             elif browser['state'] in ('hourly_limit', 'cooling_down', 'waiting_login', 'waiting_verification'):
                 wait_reason = browser['message']
+        payload = json.loads(row['payload_json'])
+        source = payload.get('source_id')
+        cutoff = payload.get('max_rowid')
+        pending = {item[0] for item in conn.execute('''SELECT DISTINCT code FROM javdb_listing_items
+            WHERE metadata_json IS NULL AND (? IS NULL OR task_id=?) AND (? IS NULL OR rowid<=?)''',
+            (source or None, source, cutoff, cutoff))}
+        remaining = len(pending - javdb_listing.local_codes(conn) - set(state.get('failed', []))) if row['status'] != 'DONE' else 0
         return dict(id=row['id'], status=status, current_code=state.get('current_code'),
-                    completed=state.get('completed', 0), failed=len(state.get('failed', [])),
+                    completed=state.get('completed', 0), failed=len(state.get('failed', [])), remaining=remaining,
                     error=row['error'], wait_reason=wait_reason)
 
     @api.get('/api/tasks')
@@ -83,10 +90,12 @@ def register_admin_api(app, upload_share):
             pending_codes = {row[0] for row in conn.execute(
                 'SELECT DISTINCT code FROM javdb_listing_items WHERE metadata_json IS NULL')}
             pending = len(pending_codes - javdb_listing.local_codes(conn)) if pending_codes else 0
+            detail_progress = detail_summary(detail, browser, conn) if detail else None
+            backfill_progress = detail_summary(backfill, browser, conn) if backfill else None
         return jsonify(items=[listing_summary(row) for row in rows], total=total, active=bool(active),
                        active_id=active['id'] if active else None, latest=listing_summary(latest) if latest else None,
-                       collected_total=count, metadata_pending=pending, detail=detail_summary(detail, browser) if detail else None,
-                       backfill=detail_summary(backfill, browser) if backfill else None)
+                       collected_total=count, metadata_pending=pending, detail=detail_progress,
+                       backfill=backfill_progress)
 
     @api.post('/api/tasks/javdb-listing')
     def start_listing():
