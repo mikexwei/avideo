@@ -38,7 +38,7 @@ def _clean_title_for_translation(title_jp: str, codes: Iterable[str]) -> str:
     # Remove brackets and their contents (tags, annotations)
     clean = re.sub(r'【.*?】|\[.*?\]|（.*?）|\(.*?\)', '', clean)
     # Keep only Japanese (hiragana/katakana/kanji), Chinese, English letters/digits, spaces
-    clean = re.sub(r'[^\u3040-\u30ff\u31f0-\u31ff\u4e00-\u9fff\uff66-\uff9fa-zA-Z0-9\s]', ' ', clean)
+    clean = re.sub(r'[^\u3040-\u30fa\u30fc-\u30ff\u31f0-\u31ff\u4e00-\u9fff\uff66-\uff9fa-zA-Z0-9\s]', ' ', clean)
     clean = re.sub(r'\s+', ' ', clean).strip()
     return clean
 

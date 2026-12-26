@@ -20,6 +20,12 @@ class TranslatorServiceTests(unittest.TestCase):
         self.assertTrue(is_likely_japanese('美少女シリーズ まじカル'))
         self.assertFalse(is_likely_japanese('Classic Collection'))
 
+    def test_translate_title_cleans_separators_before_chat(self):
+        with patch('core.translator.service._chat') as chat:
+            chat.return_value = {'message': {'content': '春夏的故事'}}
+            translate_title('ABC-123 春・夏●・ストーリー （特典）', ['ABC-123'])
+            self.assertEqual(chat.call_args.args[-1].splitlines()[-1], '春 夏 ストーリー')
+
     def test_title_accepts_separators_but_still_rejects_kana(self):
         with patch('core.translator.service._chat') as chat:
             chat.return_value = {'message': {'content': '春・夏・秋・冬的故事'}}
