@@ -20,6 +20,14 @@ class TranslatorServiceTests(unittest.TestCase):
         self.assertTrue(is_likely_japanese('美少女シリーズ まじカル'))
         self.assertFalse(is_likely_japanese('Classic Collection'))
 
+    def test_title_accepts_separators_but_still_rejects_kana(self):
+        with patch('core.translator.service._chat') as chat:
+            chat.return_value = {'message': {'content': '春・夏・秋・冬的故事'}}
+            self.assertEqual(translate_title('春・夏・秋・冬の物語', []), '春・夏・秋・冬的故事')
+            chat.return_value = {'message': {'content': '春・夏の故事'}}
+            with self.assertRaisesRegex(ValueError, '日文假名'):
+                translate_title('春・夏の物語', [])
+
     def test_translate_series_sends_normalized_text_and_returns_simplified_chinese(self):
         with patch('ollama.Client') as client:
             chat = client.return_value.chat

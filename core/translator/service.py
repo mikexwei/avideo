@@ -99,8 +99,12 @@ def translate_title(
 
 def validate_title_translation(title: str, original: str) -> str:
     title = (title or '').strip()
-    if not title or title == (original or '').strip() or is_likely_japanese(title):
-        raise ValueError('模型未返回有效的中文标题（译文为空、与原文相同或含日文假名）')
+    if not title:
+        raise ValueError('模型未返回有效的中文标题（译文为空）')
+    if title == (original or '').strip():
+        raise ValueError('模型未返回有效的中文标题（与原文相同）')
+    if is_likely_japanese(title):
+        raise ValueError('模型未返回有效的中文标题（含日文假名）')
     return title
 
 
@@ -108,7 +112,8 @@ def is_likely_japanese(text: str) -> bool:
     """Heuristic: treat text as Japanese when it contains kana."""
     if not text:
         return False
-    return bool(re.search(r'[\u3040-\u30ff\u31f0-\u31ff]', text))
+    # U+30FB (・) is a separator often preserved in Chinese translations.
+    return bool(re.search(r'[\u3040-\u30fa\u30fc-\u30ff\u31f0-\u31ff]', text))
 
 
 def translate_series(raw_name, host=DEFAULT_HOST, model=DEFAULT_MODEL):
