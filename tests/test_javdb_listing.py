@@ -200,6 +200,10 @@ def test_collection_checkpoints_history_and_local_refresh(tmp_path):
         assert client.get(url, query_string={'actor': '演员原名', 'in_db': 'yes'}).get_json()['result_total'] == 1
         assert client.get(url, query_string={'subtitle': '硬字幕', 'uncensored': 'LTX 无码破解'}).get_json()['result_total'] == 0
         assert client.get(url, query_string={'subtitle': '外挂 OCR 字幕', 'uncensored': 'LTX 无码破解'}).get_json()['result_total'] == 1
+        subtitles = client.get(url, query_string={'filter_options':'subtitle', 'uncensored':'LTX 无码破解'})
+        assert subtitles.get_json()['counts'] == {'外挂 OCR 字幕': 1}
+        uncensored = client.get(url, query_string={'filter_options':'uncensored', 'subtitle':'硬字幕'})
+        assert 'LTX 无码破解' not in uncensored.get_json()['counts']
         results_url = '/api/tasks/javdb-listing/results'
         selected_codes = [('code', 'ABC-001'), ('code', 'ABC-004'), ('exact_code', '1')]
         for endpoint in (url, results_url):
@@ -656,7 +660,7 @@ def test_release_year_filter_groups_dates_and_supports_multiselect_and_exclusion
             assert [r['release_date'] for r in rows] == ['2026-12-31','2026-01-02']
 
 
-def test_filter_counts_respect_all_filters_and_count_each_code_once(tmp_path):
+def test_filter_counts_ignore_own_column_and_count_each_code_once(tmp_path):
     from core.javdb_listing import save_detail
     path = tmp_path / 'counts.db'
     with sqlite3.connect(path) as conn:
@@ -675,10 +679,22 @@ def test_filter_counts_respect_all_filters_and_count_each_code_once(tmp_path):
             assert counts('release_date') == {'2025':1,'2026':2}
             assert counts('release_date',series='A',exact_series='1') == {'2025':1,'2026':1}
             selected = {'series':'A','exact_series':'1','release_date':'2026','exact_release_date':'1'}
-            assert counts('release_date',**selected) == {'2025':0,'2026':1}
-            assert counts('code_prefix',**selected) == {'ABC':1,'XYZ':0}
+            assert counts('release_date',**selected) == {'2025':1,'2026':1}
+            assert counts('release_date',exclude_release_date='1',**selected) == {'2025':1,'2026':1}
+            assert counts('series',**selected) == {'A':1,'B':1}
+            assert counts('code_prefix',**selected) == {'ABC':1}
             assert counts('actor',**selected) == {'演员':1}
             assert counts('tag') == {'标签':3}
-            assert counts('series',release_date='2026',exclude_release_date='1') == {'A':1,'B':0}
-            assert counts('in_db',**selected) == {'yes':0,'no':1}
-            assert counts('series',release_date='1900') == {'A':0,'B':0}
+            assert counts('series',release_date='2026',exclude_release_date='1') == {'A':1}
+            assert counts('in_db',**selected) == {'no':1}
+            assert counts('series',release_date='1900') == {}
+
+            response = client.get(url, query_string={'filter_options':'series','release_date':'1900'})
+            assert response.get_json() == {'options': [], 'counts': {}}
+
+        with store.connect(write=True) as conn:
+            save_detail(conn,'ABC-001',{'actors':[], 'tags':[], 'metadata':{'release_date':'2024-01-01'}})
+        assert counts('release_date') == {'2024':1,'2025':1,'2026':1}
+        with store.connect(write=True) as conn:
+            conn.execute("INSERT INTO videos(code,original_file_path) VALUES ('ABC-001-C','new.mp4')")
+        assert counts('in_db') == {'yes':1,'no':2}

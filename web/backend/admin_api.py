@@ -19,6 +19,7 @@ from core.service_manager import control_service
 
 def register_admin_api(app, upload_share):
     api = Blueprint('admin', __name__)
+    listing_cache = javdb_listing.ListingCache()
 
     @api.before_request
     def protect_controls():
@@ -137,9 +138,9 @@ def register_admin_api(app, upload_share):
         limit = min(100, max(1, request.args.get('limit', 25, type=int)))
         offset = max(0, request.args.get('offset', 0, type=int))
         with store().connect() as conn:
+            items = listing_cache.query(conn, None, request.args)
             if 'filter_options' in request.args:
-                return jsonify(javdb_listing.filter_option_counts(conn, None, request.args['filter_options'], request.args))
-            items = javdb_listing.results(conn, None, request.args)
+                return jsonify(items)
         return jsonify(items=items[offset:offset + limit], result_total=len(items))
 
     @api.post('/api/tasks/<task_id>/<action>')
@@ -173,9 +174,9 @@ def register_admin_api(app, upload_share):
         items = []
         if request.args.get('progress_only') != '1':
             with runtime.connect() as conn:
+                items = listing_cache.query(conn, task_id, request.args)
                 if 'filter_options' in request.args:
-                    return jsonify(javdb_listing.filter_option_counts(conn, task_id, request.args['filter_options'], request.args))
-                items = javdb_listing.results(conn, task_id, request.args)
+                    return jsonify(items)
         limit = min(100, max(1, request.args.get('limit', 25, type=int)))
         offset = max(0, request.args.get('offset', 0, type=int))
         reason = None
