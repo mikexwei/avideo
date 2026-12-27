@@ -61,31 +61,112 @@ if (player) {
   let originalDuration = 0;
   let switching = false;
   let restoring = false;
-  const switchAudio = (position, play) => {
+  let wantPlay = false;
+  let loading = 0;
+  const frame = document.getElementById("player-frame");
+  const bar = document.getElementById("player-bar");
+  const toggle = document.getElementById("player-toggle");
+  const seek = document.getElementById("player-seek");
+  const time = document.getElementById("player-time");
+  let seekTimer = 0;
+  let idleTimer = 0;
+  const clock = seconds => new Date((seconds || 0) * 1000).toISOString().slice(11, 19);
+  const showTime = () => {
+    const pending = seekTimer || switching;
+    if (!pending) seek.value = player.currentTime + offset;
+    time.textContent = clock(pending ? Number(seek.value) : player.currentTime + offset) + " / " + clock(originalDuration);
+  };
+  // The AAC stream is produced live and cannot be seeked, so every jump opens a new stream.
+  const load = async (position, play) => {
+    const turn = ++loading;
     restoring = false;
     switching = true;
-    compatible = !compatible;
+    wantPlay = play;
+    player.pause();
     document.getElementById("play-error").hidden = true;
-    audioButton.textContent = compatible ? "切回原音" : "兼容音频";
     const url = new URL(original);
-    offset = compatible ? position : 0;
+    let actual = 0;
     if (compatible) {
-      originalDuration = player.duration;
       url.searchParams.set("audio", "aac");
-      url.searchParams.set("start", offset.toFixed(3));
+      url.searchParams.set("start", position.toFixed(3));
+      seek.value = position;
+      showTime();
+      try {
+        const response = await fetch(url.href + "&probe=1");
+        if (!response.ok) throw new Error();
+        const probe = await response.json();
+        actual = probe.start;
+        if (turn === loading && !Number.isFinite(originalDuration)) seek.max = originalDuration = probe.duration;
+      } catch {
+        actual = position;
+      }
+      if (turn !== loading) return;
     }
+    offset = actual;
     player.src = url.href;
     player.addEventListener("loadedmetadata", () => {
+      if (turn !== loading) return;
       if (!compatible && position < player.duration) player.currentTime = position;
       switching = false;
     }, { once: true });
-    if (select.value) select.dispatchEvent(new Event("change"));
-    if (play) player.play().catch(() => {});
+    showSubtitle();
+    if (wantPlay) player.play().catch(() => {});
+  };
+  const switchAudio = (position, play) => {
+    if (!compatible) originalDuration = player.duration;
+    compatible = !compatible;
+    clearTimeout(seekTimer);
+    seekTimer = 0;
+    audioButton.textContent = compatible ? "切回原音" : "兼容音频";
+    player.controls = !compatible;
+    bar.hidden = !compatible;
+    seek.max = originalDuration || 0;
+    if (!compatible && document.fullscreenElement === frame) document.exitFullscreen();
+    load(position, play);
+  };
+  const playing = () => switching ? wantPlay : !player.paused;
+  const position = () => switching && compatible ? Number(seek.value) : player.currentTime + offset;
+  const togglePlay = () => {
+    if (switching) wantPlay = !wantPlay;
+    if (switching ? wantPlay : player.paused) player.play().catch(() => {});
+    else player.pause();
   };
   audioButton.addEventListener("click", () => {
-    switchAudio(player.currentTime + offset, true);
+    switchAudio(position(), true);
     write(audioKey, compatible);
   });
+  toggle.addEventListener("click", togglePlay);
+  player.addEventListener("click", () => { if (compatible) togglePlay(); });
+  player.addEventListener("play", () => { toggle.textContent = "暂停"; });
+  player.addEventListener("pause", () => { toggle.textContent = "播放"; });
+  player.addEventListener("timeupdate", () => { if (compatible) showTime(); });
+  const seekSoon = () => {
+    clearTimeout(seekTimer);
+    // Remote controls send a change for every key press; wait for the last one.
+    seekTimer = setTimeout(() => {
+      seekTimer = 0;
+      load(Math.min(Number(seek.value), Math.max(0, originalDuration - 5)), playing());
+    }, 500);
+    showTime();
+  };
+  seek.addEventListener("input", seekSoon);
+  for (const button of bar.querySelectorAll("[data-jump]")) {
+    button.addEventListener("click", () => {
+      seek.value = Number(seek.value) + Number(button.dataset.jump);
+      seekSoon();
+    });
+  }
+  document.getElementById("player-fullscreen").addEventListener("click", () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else frame.requestFullscreen().catch(() => {});
+  });
+  const wake = () => {
+    frame.classList.remove("idle");
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { if (!player.paused) frame.classList.add("idle"); }, 4000);
+  };
+  for (const name of ["pointermove", "pointerdown", "keydown"]) frame.addEventListener(name, wake);
+  document.addEventListener("fullscreenchange", wake);
   const direct = document.getElementById("player-direct");
   const copy = document.querySelector("[data-copy]");
   const directAt = seconds => {
@@ -138,20 +219,84 @@ if (player) {
 
   const select = document.getElementById("subtitle");
   const status = document.getElementById("subtitle-status");
-  const loadEmbedded = document.getElementById("load-embedded");
   let activeTrack;
   const showStatus = message => {
     status.textContent = message;
     status.hidden = !message;
   };
 
-  select.addEventListener("change", () => {
+  const embedded = new Set();
+  let subtitleWindow = 0;
+  let embeddedTrack;
+  let embeddedSeen;
+  let embeddedUntil = 0;
+  let embeddedRequest = null;
+  const cueSeconds = value => value.split(":").reduce((total, part) => total * 60 + Number(part), 0);
+  const stopEmbedded = () => {
+    embeddedRequest?.abort();
+    embeddedRequest = null;
+    if (!embeddedTrack) return;
+    embeddedTrack.mode = "hidden";
+    for (const cue of Array.from(embeddedTrack.cues)) embeddedTrack.removeCue(cue);
+    embeddedTrack.mode = "disabled";
+  };
+  // Read embedded subtitles a window at a time, a little ahead of playback.
+  const readEmbedded = async from => {
+    const request = embeddedRequest = new AbortController();
+    try {
+      const response = await fetch(select.value + "?start=" + from.toFixed(3), { signal: request.signal });
+      if (!response.ok) throw new Error();
+      const text = await response.text();
+      if (request !== embeddedRequest) return;
+      for (const block of text.split(/\n{2,}/)) {
+        const [timing, ...lines] = block.split("\n");
+        const [begin, end] = timing.split(" --> ");
+        if (!end || embeddedSeen.has(block)) continue;
+        embeddedSeen.add(block);
+        const startTime = cueSeconds(begin) - offset;
+        const endTime = cueSeconds(end) - offset;
+        if (endTime > 0) embeddedTrack.addCue(new VTTCue(Math.max(0, startTime), endTime, lines.join("\n")));
+      }
+      embeddedUntil = from + subtitleWindow;
+      showStatus("");
+    } catch {
+      if (request !== embeddedRequest) return;
+      embeddedUntil = Infinity;
+      showStatus("无法加载这条字幕，可以重新选择，或用 IINA 播放。");
+    }
+    if (request === embeddedRequest) embeddedRequest = null;
+  };
+  const showEmbedded = () => {
+    stopEmbedded();
+    if (!embeddedTrack) embeddedTrack = player.addTextTrack("subtitles", "内嵌字幕");
+    embeddedTrack.mode = "showing";
+    embeddedSeen = new Set();
+    showStatus("正在读取内嵌字幕…");
+    readEmbedded(position());
+  };
+  player.addEventListener("timeupdate", () => {
+    if (switching || embeddedRequest || !embedded.has(select.value)) return;
+    const seconds = player.currentTime + offset;
+    // Overlap windows slightly so no line is lost between them.
+    if (seconds > embeddedUntil - subtitleWindow / 2) readEmbedded(Math.max(seconds, embeddedUntil - 5));
+  });
+  player.addEventListener("seeked", () => {
+    if (!switching && !compatible && embedded.has(select.value)) showEmbedded();
+  });
+
+  const showSubtitle = () => {
     showStatus("");
+    stopEmbedded();
     if (activeTrack) {
       activeTrack.track.mode = "disabled";
       activeTrack.remove();
+      activeTrack = null;
     }
     if (!select.value) return;
+    if (embedded.has(select.value)) {
+      showEmbedded();
+      return;
+    }
     const track = document.createElement("track");
     track.kind = "subtitles";
     track.label = select.selectedOptions[0].textContent;
@@ -172,23 +317,18 @@ if (player) {
     player.append(track);
     track.track.mode = "showing";
     activeTrack = track;
-  });
+  };
+  select.addEventListener("change", showSubtitle);
 
-  loadEmbedded.addEventListener("click", async () => {
-    loadEmbedded.disabled = true;
-    showStatus("正在读取内嵌字幕…");
-    try {
-      const response = await fetch(player.dataset.embedded);
-      if (!response.ok) throw new Error();
-      const payload = await response.json();
-      for (const track of payload.tracks) select.add(new Option(track.label, track.url));
-      showStatus(payload.tracks.length ? "已加入内嵌字幕，可以从列表选择。" : "没有可在网页显示的内嵌字幕。");
-      loadEmbedded.hidden = true;
-    } catch {
-      showStatus("无法读取内嵌字幕，可以尝试用 IINA 播放。");
-      loadEmbedded.disabled = false;
+  fetch(player.dataset.embedded).then(async response => {
+    if (!response.ok) throw new Error();
+    const payload = await response.json();
+    subtitleWindow = payload.window;
+    for (const track of payload.tracks) {
+      embedded.add(track.url);
+      select.add(new Option(track.label, track.url));
     }
-  });
+  }).catch(() => showStatus("无法读取内嵌字幕，可以尝试用 IINA 播放。"));
 
   const restore = () => {
     if (switching || compatible) return;

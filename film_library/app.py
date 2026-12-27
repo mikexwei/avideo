@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from collections import defaultdict
 from datetime import date
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
@@ -34,6 +35,7 @@ CATALOGUE_LOCK = Lock()
 ENTRY_LOCK = Lock()
 ENTRY_FAILURES = {'count': 0, 'until': 0.0}
 TEXT_CODECS = {'subrip', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
+SUBTITLE_WINDOW = 120
 LANGUAGES = {'chi': '中文', 'zho': '中文', 'cmn': '中文', 'eng': '英语', 'jpn': '日语'}
 
 
@@ -685,8 +687,34 @@ def stream(kind, name):
         start = request.args.get('start', type=float) if 'start' in request.args else 0
         if not valid_seconds(start):
             abort(400)
+        if request.args.get('probe') == '1':
+            return jsonify(start=keyframe_start(path, start), duration=media_duration(path))
         return compatible_stream(path, start)
     return send_file(path, mimetype=VIDEO[path.suffix.lower()], conditional=True)
+
+
+def media_duration(path):
+    result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', str(path)],
+                            capture_output=True)
+    if result.returncode:
+        abort(422)
+    return float(json.loads(result.stdout)['format'].get('duration', 0))
+
+
+def keyframe_start(path, start):
+    # Seek exactly like compatible_stream, which copies video from the preceding keyframe.
+    try:
+        result = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-ss', str(start), '-noaccurate_seek', '-copyts',
+                                 '-i', str(path), '-map', '0:v:0', '-c', 'copy', '-frames:v', '1', '-f', 'framecrc', '-'],
+                                check=True, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        abort(422)
+    lines = result.stdout.splitlines()
+    timebase = next((line.split(': ')[1] for line in lines if line.startswith('#tb')), None)
+    packet = next((line.split(',') for line in lines if not line.startswith('#')), None)
+    if not timebase or not packet:
+        abort(422)
+    return max(0, float(int(packet[2]) * Fraction(timebase)))
 
 
 def compatible_stream(path, start):
@@ -773,32 +801,29 @@ def embedded_tracks(kind, name):
         language = tags.get('language', 'und').lower()
         tracks.append({'label': tags.get('title') or LANGUAGES.get(language, f'内嵌字幕 {stream_info["index"]}'),
                        'url': url_for('embedded_track', kind=kind, name=name, index=stream_info['index'])})
-    return jsonify(tracks=tracks)
+    return jsonify(tracks=tracks, window=SUBTITLE_WINDOW)
 
 
 @app.get('/embedded-track/<kind>/<int:index>/<path:name>')
 def embedded_track(kind, index, name):
     path = media_path(kind, name, VIDEO)
-    info = path.stat()
-    key = identifier(f'{path}/{info.st_ino}/{info.st_size}/{info.st_mtime_ns}/{index}')
-    cache = DATA / 'subtitles' / f'{key}.vtt'
-    if cache.is_file():
-        return send_file(cache, mimetype='text/vtt', max_age=3600)
-    return converted_subtitle(['-i', str(path), '-map', f'0:{index}'], cache=cache)
+    start = request.args.get('start', type=float) if 'start' in request.args else 0
+    if not valid_seconds(start):
+        abort(400)
+    # Subtitles are interleaved through the whole file, so read only the part about to play.
+    # FFmpeg cannot tell from sparse subtitles where that part ends. The video, dropped by tee, marks the end.
+    return converted_subtitle(['-ss', str(start), '-t', str(SUBTITLE_WINDOW), '-copyts', '-i', str(path),
+                               '-map', '0:v:0', '-map', f'0:{index}', '-c:v', 'copy', '-shortest'],
+                              output=['-f', 'tee', '[select=s:f=webvtt]pipe:1'], timeout=60)
 
 
-def converted_subtitle(inputs, data=None, cache=None):
+def converted_subtitle(inputs, data=None, output=('-f', 'webvtt', 'pipe:1'), timeout=15):
     try:
         result = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', *inputs,
-                                 '-c:s', 'webvtt', '-f', 'webvtt', 'pipe:1'],
-                                input=data, check=True, capture_output=True, timeout=120 if cache else 15)
+                                 '-c:s', 'webvtt', *output],
+                                input=data, check=True, capture_output=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         abort(422, '无法转换此字幕，可使用外部播放器。')
-    if cache is not None:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as temporary:
-            temporary.write(result.stdout)
-        Path(temporary.name).replace(cache)
     return Response(result.stdout, mimetype='text/vtt')
 
 
