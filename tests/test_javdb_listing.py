@@ -114,6 +114,7 @@ def test_listing_filters_by_code_prefix(tmp_path):
         for endpoint in ('/api/tasks/prefixes', '/api/tasks/javdb-listing/results'):
             assert client.get(endpoint, query_string={'filter_options': 'code_prefix'}).get_json() == {
                 'options': ['ABC', 'ABCD', 'NOHYPHEN', 'XYZ'],
+                'counts': {'ABC':2, 'ABCD':1, 'NOHYPHEN':1, 'XYZ':1},
             }
             matched = client.get(endpoint, query_string=selected).get_json()
             assert [row['code'] for row in matched['items']] == ['ABC-001', 'ABC-002', 'XYZ-001']
@@ -202,9 +203,7 @@ def test_collection_checkpoints_history_and_local_refresh(tmp_path):
         results_url = '/api/tasks/javdb-listing/results'
         selected_codes = [('code', 'ABC-001'), ('code', 'ABC-004'), ('exact_code', '1')]
         for endpoint in (url, results_url):
-            assert client.get(endpoint, query_string={'filter_options': 'actor'}).get_json() == {
-                'options': ['未知演员', '演员译名'],
-            }
+            assert client.get(endpoint, query_string={'filter_options': 'actor'}).get_json()['options'] == ['未知演员', '演员译名']
             assert [r['code'] for r in client.get(endpoint, query_string=selected_codes).get_json()['items']] == [
                 'ABC-001', 'ABC-004',
             ]
@@ -655,3 +654,31 @@ def test_release_year_filter_groups_dates_and_supports_multiselect_and_exclusion
             assert client.get(url,query_string={'release_date':'202','exact_release_date':'1'}).get_json()['result_total'] == 0
             rows = client.get(url,query_string={'release_date':'2026','sort':'release_date','order':'desc'}).get_json()['items']
             assert [r['release_date'] for r in rows] == ['2026-12-31','2026-01-02']
+
+
+def test_filter_counts_respect_all_filters_and_count_each_code_once(tmp_path):
+    from core.javdb_listing import save_detail
+    path = tmp_path / 'counts.db'
+    with sqlite3.connect(path) as conn:
+        _init_full_schema(conn)
+    store = RuntimeStore(path)
+    with store.connect(write=True) as conn:
+        store.submit(KIND, task_id='counts', connection=conn)
+        save_page(conn, 'counts', 1, {'items':[entry('ABC-001'),entry('ABC-002'),entry('XYZ-001')], 'has_next':False})
+        for code,year,series in [('ABC-001','2026','A'),('ABC-002','2025','A'),('XYZ-001','2026','B')]:
+            save_detail(conn,code,{'actors':['演员','演员'], 'tags':['标签','标签'], 'metadata':{'release_date':year+'-01-01','series':series}})
+    client = app.test_client()
+    with patch('web.backend.admin_api.store',return_value=store):
+        for url in ('/api/tasks/counts','/api/tasks/javdb-listing/results'):
+            def counts(key, **filters):
+                return client.get(url,query_string={'filter_options':key,**filters}).get_json()['counts']
+            assert counts('release_date') == {'2025':1,'2026':2}
+            assert counts('release_date',series='A',exact_series='1') == {'2025':1,'2026':1}
+            selected = {'series':'A','exact_series':'1','release_date':'2026','exact_release_date':'1'}
+            assert counts('release_date',**selected) == {'2025':0,'2026':1}
+            assert counts('code_prefix',**selected) == {'ABC':1,'XYZ':0}
+            assert counts('actor',**selected) == {'演员':1}
+            assert counts('tag') == {'标签':3}
+            assert counts('series',release_date='2026',exclude_release_date='1') == {'A':1,'B':0}
+            assert counts('in_db',**selected) == {'yes':0,'no':1}
+            assert counts('series',release_date='1900') == {'A':0,'B':0}

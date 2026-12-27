@@ -877,6 +877,7 @@
             <div class="listing-options" role="group" :aria-label="(filterColumn?.filterLabel || filterColumn?.label) + '筛选项'">
               <label v-for="value in visibleOptions" :key="value" class="listing-checkbox">
                 <input v-model="filterDraft" type="checkbox" :value="value"> {{ optionLabel(filterColumn.key, value) }}
+                <span class="muted">（{{ filterLoading ? '…' : (filterCounts[value] || 0) }}）</span>
               </label>
               <p v-if="!visibleOptions.length" class="hint" role="status">{{ filterLoading ? '正在读取筛选项…' : '没有匹配的筛选项' }}</p>
             </div>
@@ -4769,6 +4770,7 @@
           refresh(1);
         }
         const filterDialog = ref(null), filterColumn = ref(null), filterSearch = ref('');
+        const filterCounts = ref({});
         const filterOptions = ref([]), filterDraft = ref([]), filterLoading = ref(false), filterError = ref('');
         let filterGeneration = 0;
         function optionLabel(key, value) {
@@ -4796,21 +4798,25 @@
           const stage = item.current_code ? ' · 补充 ' + item.current_code : item.current_page ? ' · 第 ' + item.current_page + ' 页' : '';
           return '已处理 ' + item.pages + ' 页 · 采集 ' + item.collected + ' 个' + stage;
         }
+        function resultQuery(nextPage = 1) {
+          const query = new URLSearchParams({offset:(nextPage - 1) * 25});
+          if (releaseDateOrder.value) {
+            query.set('sort', 'release_date');
+            query.set('order', releaseDateOrder.value);
+          }
+          for (const [key, values] of Object.entries(filters.value)) {
+            if (!values.length) continue;
+            for (const value of values) query.append(key, value);
+            query.set('exact_' + key, '1');
+            if (excluded.value[key]) query.set('exclude_' + key, '1');
+          }
+          return query;
+        }
         async function refresh(nextPage = page.value) {
           const token = ++generation;
           loading.value = true;
           try {
-            const query = new URLSearchParams({offset:(nextPage - 1) * 25});
-            if (releaseDateOrder.value) {
-              query.set('sort', 'release_date');
-              query.set('order', releaseDateOrder.value);
-            }
-            for (const [key, values] of Object.entries(filters.value)) {
-              if (!values.length) continue;
-              for (const value of values) query.append(key, value);
-              query.set('exact_' + key, '1');
-              if (excluded.value[key]) query.set('exclude_' + key, '1');
-            }
+            const query = resultQuery(nextPage);
             const data = await apiFetch(resultsPath.value + '?' + query);
             if (token !== generation) return;
             if (!data) throw new Error('读取采集结果失败');
@@ -4833,14 +4839,20 @@
           filterColumn.value = col;
           filterSearch.value = '';
           filterOptions.value = [];
+          filterCounts.value = {};
           filterDraft.value = [...filters.value[col.key]];
           filterLoading.value = true;
           filterError.value = '';
           filterDialog.value.showModal();
           try {
-            const data = await apiFetch(resultsPath.value + '?' + new URLSearchParams({filter_options:col.key}));
+            const query = resultQuery();
+            query.set('filter_options', col.key);
+            const data = await apiFetch(resultsPath.value + '?' + query);
             if (!data) throw new Error('读取筛选项失败');
-            if (token === filterGeneration) filterOptions.value = data.options;
+            if (token === filterGeneration) {
+              filterOptions.value = data.options;
+              filterCounts.value = data.counts;
+            }
           } catch (e) {
             if (token === filterGeneration) filterError.value = e.message;
           } finally {
@@ -4956,7 +4968,7 @@
         Vue.onUnmounted(() => { generation++; closeFilter(); clearInterval(timer); });
         return {items, rows, active, latest, current, detail, taskProgress, collectedTotal, pending, error, selected, page, resultTotal, historyPage, total,
           loading, busy, waitReason, filters, excluded, running, labels, columns, releaseDateOrder, sortReleaseDate, refresh, invert, select, start, control, changeHistory,
-          filterDialog, filterColumn, filterSearch, visibleOptions, filterDraft, filterLoading, filterError, optionLabel, openFilter, closeFilter, saveFilter,
+          filterDialog, filterColumn, filterSearch, visibleOptions, filterCounts, filterDraft, filterLoading, filterError, optionLabel, openFilter, closeFilter, saveFilter,
           formatTime, triggerLabel, progressText, schedule, scheduleDraft, scheduleDialog, openSchedule, saveSchedule,
           deleteDialog, deletion, openDelete, deleteTask, dialogError};
       }

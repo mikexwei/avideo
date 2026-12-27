@@ -407,6 +407,23 @@ def results(conn, task_id, filters):
     return output
 
 
+def _filter_values(item, key):
+    if key == 'in_db':
+        return {'yes' if item['in_db'] else 'no'}
+    if key == 'subtitle':
+        return {v['subtitle'] for v in item['versions']}
+    if key == 'uncensored':
+        return {tag for v in item['versions'] for tag in v['uncensored']}
+    if key in ('actor', 'tag'):
+        return set(item['actors' if key == 'actor' else 'tags'])
+    if key == 'code_prefix':
+        return {item['code'].split('-', 1)[0]}
+    if key == 'release_date':
+        year = _release_year(item['release_date'])
+        return {year} if year else set()
+    return {item[key]} if item[key] else set()
+
+
 def filter_options(conn, task_id, key):
     if key not in FILTER_COLUMNS:
         raise ValueError('未知的筛选列')
@@ -414,18 +431,14 @@ def filter_options(conn, task_id, key):
         return ['yes', 'no']
     values = set()
     for item in results(conn, task_id, {}):
-        if key == 'subtitle':
-            values.update(v['subtitle'] for v in item['versions'])
-        elif key == 'uncensored':
-            values.update(tag for v in item['versions'] for tag in v['uncensored'])
-        elif key in ('actor', 'tag'):
-            values.update(item['actors' if key == 'actor' else 'tags'])
-        elif key == 'code_prefix':
-            values.add(item['code'].split('-', 1)[0])
-        elif key == 'release_date':
-            year = _release_year(item['release_date'])
-            if year:
-                values.add(year)
-        elif item[key]:
-            values.add(item[key])
+        values.update(_filter_values(item, key))
     return sorted(values, key=str.casefold)
+
+
+def filter_option_counts(conn, task_id, key, filters):
+    options = filter_options(conn, task_id, key)
+    counts = dict.fromkeys(options, 0)
+    for item in results(conn, task_id, filters):
+        for value in _filter_values(item, key):
+            counts[value] = counts.get(value, 0) + 1
+    return dict(options=options, counts=counts)
