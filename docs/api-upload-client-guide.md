@@ -351,6 +351,38 @@ X-Replace-Whole: 1
 
 该操作会删除同番号的其他 part 文件和数据库记录，属于破坏性操作。客户端必须要求用户明确确认。
 
+### 8.4 用多个文件替换整部影片
+
+上传的 part 与数据库不一致时使用，例如原影片没有 part（`ABC-123`），新文件是 `ABC-123.part1`、`ABC-123.part2`；或原来 2 个 part，现在换成 3 个。
+
+1. 生成新的 `upload_id`，按第 7.2 节逐个调用 `upload-part`。`X-Volume-Path` 必须是影片原文件所在的媒体库，即 `batch-check` 返回的 `original_path` 所在的 volume。
+2. 调用一次：
+
+```http
+POST /api/videos/ABC-123/replace-parts
+Content-Type: application/json
+
+{
+  "upload_id": "<同一批次的 UUID>",
+  "volume_path": "/Volumes/T7/avideo",
+  "subtitle_classification": "无字幕",
+  "uncensored_leaked": false,
+  "uncensored_crack_tag": "",
+  "uncensored_native": false,
+  "tags": []
+}
+```
+
+服务端按暂存文件名排序，依次保存为 `part1`、`part2`……，并在一次提交中更新数据库：保留原有元数据、演员和标签，多出的旧 part 记录会被删除，旧文件在成功后删除。任一步失败都会恢复原文件和原记录。至少需要 2 个文件；单文件替换整部请用第 8.3 节。
+
+字段含义同第 8.2 节的同名请求头，均可省略：省略 `subtitle_classification` 时按第一个文件的番号后缀取默认值；`uncensored_leaked` 和 `uncensored_native` 都省略时，按第一个文件番号是否带 `-U`/`-UC` 判断。成功响应与 `/replace` 相同；需要分享链接时同样加 `X-AVideo-Share-Key`。
+
+| 状态码 | 原因 |
+|---|---|
+| `400` | 少于 2 个文件、`upload_id` 或 `volume_path` 无效、暂存目录与影片不在同一硬盘、字幕分类或标签无效 |
+| `404` | 影片不存在或原文件缺失 |
+| `409` | 目标文件名已被其他文件占用，或原文件在上传期间发生变化 |
+
 ## 9. 批量处理规则
 
 服务端没有单一的“批量上传并全部处理”端点。客户端负责调度。
@@ -363,7 +395,7 @@ X-Replace-Whole: 1
 4. 替换项目按 `db_code` 分组；新增项目按 `code` 分组。
 5. 同一个影片的多个 part 必须放在同一组。
 6. 新增组各自创建一个 `upload_id`，依次上传各 part，然后调用一次 `add-auto`。
-7. 替换组对每个 part 分别调用一次 `/replace`。
+7. 替换组对每个 part 分别调用一次 `/replace`。上传的 part 与 `db_parts` 不一致时（如 `db_parts` 为 `[null]`，上传 part1、part2），改用第 8.4 节的 `replace-parts`。
 8. 同一番号的替换请求顺序执行，不要并发修改同一影片。
 9. 不同番号可以有限并发，建议并发数不超过 2，避免磁盘和刮削浏览器过载。
 10. 单项失败不应阻止其他番号继续处理，但必须保留失败原因。

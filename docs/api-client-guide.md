@@ -133,6 +133,7 @@ while True:
 | `POST /api/videos/{code}/finalize-rename` | 请求体可空，按当前元数据同步生成文件名 | `{ok, new_paths}`。目标路径冲突返回 `409` |
 | `POST /api/videos/{code}/replace-preview` | JSON `{"files":[{"filename":"new.mp4","part":"part1"}],"subtitle_classification":"硬字幕","uncensored":false}`，`part` 可省略 | `{names}`，按输入顺序返回生成的文件名 |
 | `POST /api/videos/{code}/replace` | 查询参数 `part` 指定原分段。文件和元数据支持二进制或 multipart，见下文 | `{ok, ...影片详情}`，用响应的 `code` 获取替换后的番号 |
+| `POST /api/videos/{code}/replace-parts` | JSON `upload_id`、`volume_path`（影片所在媒体库），可选 `subtitle_classification`、`uncensored_leaked`、`uncensored_crack_tag`、`uncensored_native`、`tags` | 用一个暂存批次的全部文件按文件名顺序替换为 part1…partN，响应同 `replace`。详见[上传客户端接入手册第 8.4 节](api-upload-client-guide.md#84-用多个文件替换整部影片) |
 | `POST /api/videos/{code}/rename-file` | JSON 必填目标 `code`，可选 `actors`（姓名数组）、`title`、`part` | `{ok, rename_job_ids, ...影片详情}`。使用原文件扩展名，实际改名由任务完成 |
 | `PATCH /api/videos/{code}/file-path` | JSON `original_file_path`（兼容 `origin_file_path`），有多个分段时传 `part` | `{ok, id, code, part, original_file_path}`。只更新数据库路径 |
 | `DELETE /api/videos/{code}` | 数据库中的完整番号 | `{ok, deleted_files}`。删除磁盘文件并将对应记录标记为已删除 |

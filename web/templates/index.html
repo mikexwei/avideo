@@ -1811,7 +1811,7 @@
             <div class="px-5 py-4 space-y-4">
 
               <!-- Original part selector (multi-part videos only) -->
-              <div v-if="fileParts.length > 1">
+              <div v-if="fileParts.length > 1 && replaceFiles.length < 2">
                 <label class="block text-xs font-medium text-gray-400 mb-1.5">替换哪个 Part</label>
                 <select v-model="replaceOriginalPart" :disabled="replaceUploading"
                   class="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-indigo-500 transition-colors cursor-pointer disabled:opacity-50">
@@ -1819,7 +1819,7 @@
                 </select>
               </div>
 
-              <div v-if="fileParts.length > 1" class="flex items-center justify-between rounded-lg border border-amber-900 bg-amber-950 bg-opacity-30 px-4 py-3">
+              <div v-if="fileParts.length > 1 && replaceFiles.length < 2" class="flex items-center justify-between rounded-lg border border-amber-900 bg-amber-950 bg-opacity-30 px-4 py-3">
                 <div>
                   <p class="text-sm text-gray-200">替换整部</p>
                   <p class="text-xs text-amber-300 mt-0.5">上传单文件后移除其它 part</p>
@@ -1841,10 +1841,11 @@
                     <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
                   </svg>
                   <span :class="['text-sm truncate', replaceFile ? 'text-gray-200' : 'text-gray-500']">
-                    {{ replaceFile ? replaceFile.name : '点击选择视频文件…' }}
+                    {{ replaceFiles.length ? replaceFiles.map(f => f.name).join('、') : '点击选择视频文件…' }}
                   </span>
                 </button>
-                <input ref="replaceFileInput" type="file" class="hidden" @change="onReplaceFileChange" :disabled="replaceUploading" />
+                <input ref="replaceFileInput" type="file" multiple class="hidden" @change="onReplaceFileChange" :disabled="replaceUploading" />
+                <p v-if="replaceFiles.length > 1" class="text-xs text-amber-300 mt-1.5">按文件名顺序作为 part1–part{{ replaceFiles.length }}，替换整部影片的全部文件</p>
               </div>
 
               <!-- Attributes + Part (list rows) -->
@@ -1880,7 +1881,7 @@
                   </button>
                 </div>
                 <!-- Part row: toggle + inline dropdown -->
-                <div v-if="!replaceWhole" class="flex items-center justify-between px-4 py-3">
+                <div v-if="!replaceWhole && replaceFiles.length < 2" class="flex items-center justify-between px-4 py-3">
                   <span class="text-sm text-gray-300">Part</span>
                   <div class="flex items-center gap-2">
                     <template v-if="replacePartOn">
@@ -1911,7 +1912,7 @@
               <div v-if="replaceFile" class="bg-gray-800 rounded-lg px-3 py-3 space-y-2">
                 <div class="flex items-start gap-2">
                   <span class="text-xs text-gray-500 w-16 flex-shrink-0 pt-0.5">最终文件名</span>
-                  <span class="text-xs text-indigo-300 font-mono break-all leading-relaxed">{{ replaceFinalName }}</span>
+                  <span class="text-xs text-indigo-300 font-mono break-all leading-relaxed whitespace-pre-line">{{ replaceFinalName }}</span>
                 </div>
               </div>
 
@@ -2670,6 +2671,21 @@
       return data;
     }
 
+    // Replace a whole video with several files. The server stages them on the video's
+    // own media library and assigns part1..partN in filename order.
+    const byName = (a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    async function replaceWithParts(code, files, originalPath, options, onProgress) {
+      const libraries = await apiFetch('/api/config/media-libraries') || [];
+      const volume = libraries.map(library => library.path)
+        .filter(path => originalPath?.startsWith(path.replace(/\/$/, '') + '/'))
+        .sort((a, b) => b.length - a.length)[0];
+      if (!volume) throw new Error('影片不在已配置的媒体库中');
+      const uploadId = await streamUploadParts([...files].sort(byName), volume, onProgress);
+      return postJson('/api/videos/' + encodeURIComponent(code) + '/replace-parts', {
+        upload_id: uploadId, volume_path: volume, ...options,
+      });
+    }
+
     // ── BatchModal ────────────────────────────────────────────
     const BatchModal = {
       template: '#tpl-batch-modal',
@@ -2792,9 +2808,11 @@
             const request = ++group.previewRequest;
             group.previewError = '';
             group.finalNames = [];
-            replacementPreview(group.db_code || group.code, group.files.map(file => ({
-              filename: file.filename, part: file.part || null
-            })), subtitles, Boolean(crack) || native)
+            const files = replacesAllParts(group)
+              ? [...group.files].sort((a, b) => byName({name: a.filename}, {name: b.filename}))
+                .map((file, index) => ({filename: file.filename, part: 'part' + (index + 1)}))
+              : group.files.map(file => ({filename: file.filename, part: file.part || null}));
+            replacementPreview(group.db_code || group.code, files, subtitles, Boolean(crack) || native)
               .then(data => { if (request === group.previewRequest) group.finalNames = data.names; })
               .catch(error => {
                 if (request !== group.previewRequest) return;
@@ -2876,9 +2894,34 @@
           });
         }
 
+        // Uploaded parts that do not all match existing parts replace the whole video.
+        function replacesAllParts(group) {
+          return group.files.length > 1 && group.files.some(file => !file.part || !group.db_parts.includes(file.part));
+        }
+
         async function processReplaceGroup(group, result) {
           const requestCode = group.db_code || group.code;
           let finalCode = requestCode;
+          if (replacesAllParts(group)) {
+            const files = group.files.map(fi => batchFiles.value.find(bf => bf.name === fi.filename));
+            const totalBytes = files.reduce((sum, f) => sum + f.size, 0) || 1;
+            const speed = makeUploadSpeed();
+            result.message = '上传中…';
+            const data = await replaceWithParts(requestCode, files, group.original_path, {
+              subtitle_classification: group.subtitle_classification,
+              uncensored_leaked: Boolean(group.uncensored_crack_tag),
+              uncensored_crack_tag: group.uncensored_crack_tag,
+              uncensored_native: group.uncensored_native,
+            }, loaded => {
+              result.progress = Math.round(loaded / totalBytes * 100);
+              const s = speed(loaded);
+              if (s) result.speed = s;
+            });
+            result.progress = 100;
+            result.viewCode = result.code = data.code || requestCode;
+            result.message = '替换完成';
+            return;
+          }
           const totalBytes = group.files.reduce((sum, fi) => {
             const f = batchFiles.value.find(bf => bf.name === fi.filename);
             return sum + (f ? f.size : 0);
@@ -3599,7 +3642,8 @@
         // Replace video modal
         const showReplaceModal = ref(false);
         const replaceOriginalPart = ref('');
-        const replaceFile = ref(null);
+        const replaceFiles = ref([]);
+        const replaceFile = computed(() => replaceFiles.value[0] || null);
         const replaceFinalName = ref('');
         const replaceSubtitleClassification = ref('无字幕');
         const isVrVideo = computed(() => video.value?.tags?.some(tag => tag.name === 'VR'));
@@ -3616,17 +3660,20 @@
         const replaceRemaining = ref('');
         const replaceError = ref('');
 
-        watch([replaceFile, replaceSubtitleClassification, replaceUncensoredCrackTag, replaceUncensoredNative,
+        watch([replaceFiles, replaceSubtitleClassification, replaceUncensoredCrackTag, replaceUncensoredNative,
           replaceWhole, replacePartOn, replacePartNum, replaceOriginalPart], async (_, __, onCleanup) => {
           if (!replaceFile.value) return;
           let current = true;
           onCleanup(() => { current = false; });
           replaceFinalName.value = '计算中…';
           const part = replaceWhole.value ? null : replacePartOn.value ? String(replacePartNum.value) : replaceOriginalPart.value || null;
+          const files = replaceFiles.value.length > 1
+            ? [...replaceFiles.value].sort(byName).map((file, index) => ({filename: file.name, part: 'part' + (index + 1)}))
+            : [{filename: replaceFile.value.name, part}];
           try {
-            const data = await replacementPreview(video.value.code, [{filename: replaceFile.value.name, part}],
+            const data = await replacementPreview(video.value.code, files,
               replaceSubtitleClassification.value, Boolean(replaceUncensoredCrackTag.value) || replaceUncensoredNative.value);
-            if (current) replaceFinalName.value = data.names[0];
+            if (current) replaceFinalName.value = data.names.join('\n');
           } catch (error) {
             if (current) replaceFinalName.value = error.message;
           }
@@ -3638,7 +3685,7 @@
         }
 
         function openReplaceModal() {
-          replaceFile.value = null;
+          replaceFiles.value = [];
           replaceFinalName.value = '';
           replaceSubtitleClassification.value = '无字幕';
           replaceUncensoredCrackTag.value = 'LTX 无码破解';
@@ -3668,7 +3715,7 @@
         function onReplaceFileChange(e) {
           const file = e.target.files[0];
           if (!file) return;
-          replaceFile.value = file;
+          replaceFiles.value = [...e.target.files];
           replaceError.value = '';
           // Auto-detect tags from the uploaded filename's code component.
           replaceSubtitleClassification.value = isVrVideo.value ? '无字幕' : defaultSubtitle(file.name);
@@ -3682,6 +3729,7 @@
           replaceSpeed.value = '–';
           replaceElapsed.value = '0:00';
           replaceRemaining.value = '–';
+          if (replaceFiles.value.length > 1) return replaceAllParts();
 
           const qs = replaceOriginalPart.value ? '?part=' + encodeURIComponent(replaceOriginalPart.value) : '';
           const xhr = new XMLHttpRequest();
@@ -3737,9 +3785,38 @@
           xhr.send(replaceFile.value);
         }
 
+        async function replaceAllParts() {
+          const files = replaceFiles.value;
+          const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
+          const startTime = Date.now();
+          const speed = makeUploadSpeed();
+          try {
+            const data = await replaceWithParts(video.value.code, files, video.value.original_file_path, {
+              subtitle_classification: replaceSubtitleClassification.value,
+              uncensored_leaked: Boolean(replaceUncensoredCrackTag.value),
+              uncensored_crack_tag: replaceUncensoredCrackTag.value,
+              uncensored_native: replaceUncensoredNative.value,
+            }, loaded => {
+              replaceProgress.value = Math.round(loaded / total * 100);
+              replaceElapsed.value = _fmtTime((Date.now() - startTime) / 1000);
+              const s = speed(loaded);
+              if (!s) return;
+              replaceSpeed.value = s;
+              replaceRemaining.value = _fmtTime((total - loaded) / (loaded / Math.max(1, (Date.now() - startTime) / 1000)));
+            });
+            playing.value = false;
+            video.value = data;
+            showReplaceModal.value = false;
+          } catch (error) {
+            replaceError.value = error.message;
+          } finally {
+            replaceUploading.value = false;
+          }
+        }
+
         watch(replaceOriginalPart, () => {
           if (replaceFile.value) {
-            replaceFile.value = null;
+            replaceFiles.value = [];
             replaceFinalName.value = '';
           }
         });
@@ -4087,7 +4164,7 @@
           editingCode, codeDraft, startEditCode, cancelEditCode, saveCode,
           confirmDelete,
           showReplaceModal, replaceOriginalPart,
-          replaceFile, replaceFinalName,
+          replaceFile, replaceFiles, replaceFinalName,
           subtitleOptions: SUBTITLE_OPTIONS, isVrVideo, replaceSubtitleClassification, replaceUncensoredCrackTag, replaceUncensoredNative,
           replaceWhole, replacePartOn, replacePartNum, replacePartOther,
           replaceUploading, replaceProgress, replaceSpeed, replaceElapsed, replaceRemaining,

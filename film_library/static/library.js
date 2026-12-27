@@ -280,6 +280,7 @@ if (entryDialog) {
   entryDialog.addEventListener("click", event => {
     if (event.target === entryDialog) entryDialog.close();
   });
+  if (entryDialog.hasAttribute("data-entry-auto")) entryDialog.showModal();
   form.addEventListener("submit", async event => {
     event.preventDefault();
     try {

@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 from flask import (Flask, Response, abort, jsonify, render_template, request, send_file,
                    send_from_directory, stream_with_context, url_for)
 from werkzeug.utils import secure_filename
@@ -58,6 +59,7 @@ from dal.db_manager import (
     patch_video_cover,
     patch_video_file_path,
     replace_multipart_with_single_file,
+    replace_video_with_parts,
     replace_video_file,
     search_actors,
     search_series,
@@ -1278,6 +1280,106 @@ def api_video_replace(code: str):
     return jsonify({'ok': True, **(get_video_by_code(final_code) or {}), **upload_share(final_code)})
 
 
+
+@app.post('/api/videos/<string:code>/replace-parts')
+def api_video_replace_parts(code: str):
+    """Replace every file of a video with an upload-part batch, as part1..partN in filename order."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify(error='invalid JSON'), 400
+    tmp_dir = _resolve_upload_dir(Path(str(payload.get('volume_path') or '')), str(payload.get('upload_id') or ''))
+    if tmp_dir is None:
+        return jsonify(error='invalid volume_path or upload_id'), 400
+    sources = _list_uploaded_files(tmp_dir)
+    if len(sources) < 2:
+        return jsonify(error='至少需要两个分段文件'), 400
+    names = [path.name for path in sources]
+    video = get_video_by_code(code)
+    if not video or video.get('deleted'):
+        return jsonify(error='video not found'), 404
+    old_paths = [Path(row['original_file_path']) for row in video.get('parts') or [video]]
+    directory = old_paths[0].parent
+    if not directory.is_dir() or directory.stat().st_dev != tmp_dir.stat().st_dev:
+        return jsonify(error='请把文件上传到影片所在的媒体库'), 400
+
+    crack_tag = payload.get('uncensored_crack_tag') or None
+    if crack_tag is not None and crack_tag not in {'JAV 无码破解', 'LADA 无码破解', 'LTX 无码破解'}:
+        return jsonify(error='invalid uncensored_crack_tag'), 400
+    native = payload.get('uncensored_native') is True
+    leaked = payload.get('uncensored_leaked') is True if (
+        'uncensored_leaked' in payload or 'uncensored_native' in payload
+    ) else _incoming_code(names[0]).upper().endswith(('-U', '-UC'))
+    try:
+        additional_tags = _parse_upload_tags(payload)
+        validate_generic_tags(additional_tags)
+        requested = validate_subtitle(payload['subtitle_classification']) if 'subtitle_classification' in payload else None
+        classification = _replacement_classification(video, names[0], requested, additional_tags)
+        destinations = [directory / _replacement_filename(video, name, classification, leaked or native, f'part{index}')
+                        for index, name in enumerate(names, 1)]
+        identities = {path: path.stat() for path in old_paths}
+    except (ValueError, TypeError) as exc:
+        return jsonify(error=str(exc)), 400
+    except FileNotFoundError:
+        return jsonify(error='file not found'), 404
+    missing_tags = _missing_existing_tags(additional_tags)
+    if missing_tags:
+        return jsonify({'error': 'unknown tags', 'tags': missing_tags}), 400
+    if any(dest not in old_paths and (dest.exists() or dest.is_symlink()) for dest in destinations):
+        return jsonify(error='目标文件已存在，已保留原文件'), 409
+
+    files = []
+    for index, (source, dest) in enumerate(zip(sources, destinations), 1):
+        st = source.stat()
+        files.append({'part': f'part{index}', 'path': str(dest), 'file_meta': {
+            'file_size': st.st_size,
+            'file_mtime': datetime.fromtimestamp(st.st_mtime).isoformat(),
+            'file_birthtime': datetime.fromtimestamp(getattr(st, 'st_birthtime', st.st_mtime)).isoformat(),
+        }})
+    backups, installed = {}, []
+
+    def install_files():
+        for path, identity in identities.items():
+            current = path.stat()
+            if (current.st_ino, current.st_size, current.st_mtime_ns) != (
+                    identity.st_ino, identity.st_size, identity.st_mtime_ns):
+                raise FileExistsError('原文件已改变，请重新选择')
+        for path in old_paths:
+            if path in destinations:
+                backups[path] = path.with_name(f'{path.name}.{tmp_dir.name}.backup')
+                path.rename(backups[path])
+        for source, dest in zip(sources, destinations):
+            # Reserve the destination without clobbering an existing file, including on exFAT.
+            with dest.open('xb'):
+                installed.append(dest)
+            source.replace(dest)
+
+    try:
+        result = replace_video_with_parts(
+            video['code'], files, leaked, native, classification, crack_tag,
+            before_commit=install_files, expected_paths=[str(path) for path in old_paths])
+        if not result['ok']:
+            raise RuntimeError(result.get('error') or 'db update failed')
+    except (OSError, RuntimeError, ValueError) as exc:
+        for dest in installed:
+            dest.unlink(missing_ok=True)
+        for path, backup in backups.items():
+            backup.replace(path)
+        return jsonify(error=str(exc)), 409 if isinstance(exc, FileExistsError) else 400 if isinstance(exc, ValueError) else 500
+
+    for path in [*(path for path in old_paths if path not in destinations), *backups.values()]:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logging.exception('替换已完成，旧文件清理失败：%s', path)
+    try:
+        tmp_dir.rmdir()
+    except OSError:
+        pass
+    final_code = result['new_code']
+    if additional_tags and not add_existing_tags_to_video(final_code, additional_tags):
+        return jsonify({'error': 'failed to add tags'}), 500
+    return jsonify({'ok': True, **(get_video_by_code(final_code) or {}), **upload_share(final_code)})
+
 @app.post('/api/videos/<string:code>/rename-file')
 def api_video_rename_file(code: str):
     body = request.get_json(silent=True) or {}
@@ -1652,8 +1754,11 @@ def enter():
     session = entry_gate.session_from_token(request.args.get('token', ''))
     if session is None:
         abort(404)
+    video = request.args.get('video')
+    target = '/#/video/' + quote(video, safe='') if video else '/'
     response = Response(
-        "<script>sessionStorage.setItem('avideo-entry', '1'); location.replace('/');</script>", mimetype='text/html')
+        f"<script>sessionStorage.setItem('avideo-entry', '1'); location.replace({json.dumps(target)});</script>",
+        mimetype='text/html')
     response.set_cookie(entry_gate.COOKIE, session, httponly=True, samesite='Lax')
     return response
 

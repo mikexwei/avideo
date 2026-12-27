@@ -1610,6 +1610,47 @@ def patch_video_file_path(code: str, original_file_path: str, part: Optional[str
             conn.close()
 
 
+def _sync_replacement_tags(cursor, all_ids, classification, tag_desired):
+    """Set subtitle and uncensored tags on every row of a replaced video."""
+    ph = ','.join('?' * len(all_ids))
+    cursor.execute(
+        f'SELECT t.name FROM tags t JOIN video_tag_link vtl ON vtl.tag_id = t.id WHERE vtl.video_id IN ({ph})',
+        all_ids,
+    )
+    current_tags = {r['name'] for r in cursor.fetchall()}
+
+    validate_subtitle(classification, vr='VR' in current_tags)
+    set_subtitle_links(cursor, all_ids, classification)
+
+    cracked_names = _LEGACY_UNCENSORED_CRACK_TAGS + _UNCENSORED_CRACK_TAGS
+    cursor.execute(
+        f'DELETE FROM video_tag_link WHERE video_id IN ({ph}) '
+        f'AND tag_id IN (SELECT id FROM tags WHERE name IN ({",".join("?" * len(cracked_names))}))',
+        all_ids + list(cracked_names),
+    )
+    current_tags.difference_update(cracked_names)
+
+    for tag_name, should_have in tag_desired.items():
+        if should_have and tag_name not in current_tags:
+            cursor.execute('INSERT OR IGNORE INTO tags (name) VALUES (?)', (tag_name,))
+            cursor.execute('SELECT id FROM tags WHERE name = ?', (tag_name,))
+            tag_row = cursor.fetchone()
+            if tag_row:
+                for vid in all_ids:
+                    cursor.execute(
+                        'INSERT OR IGNORE INTO video_tag_link (video_id, tag_id) VALUES (?, ?)',
+                        (vid, tag_row['id']),
+                    )
+        elif not should_have and tag_name in current_tags:
+            cursor.execute('SELECT id FROM tags WHERE name = ?', (tag_name,))
+            tag_row = cursor.fetchone()
+            if tag_row:
+                cursor.execute(
+                    f'DELETE FROM video_tag_link WHERE video_id IN ({ph}) AND tag_id = ?',
+                    all_ids + [tag_row['id']],
+                )
+
+
 def replace_video_file(
     code: str,
     original_part: Optional[str],
@@ -1673,44 +1714,7 @@ def replace_video_file(
 
         cursor.execute('SELECT id FROM videos WHERE code = ? AND deleted=0', (resolved_code,))
         all_ids = [r['id'] for r in cursor.fetchall()]
-        ph = ','.join('?' * len(all_ids))
-
-        cursor.execute(
-            f'SELECT t.name FROM tags t JOIN video_tag_link vtl ON vtl.tag_id = t.id WHERE vtl.video_id IN ({ph})',
-            all_ids,
-        )
-        current_tags = {r['name'] for r in cursor.fetchall()}
-
-        validate_subtitle(classification, vr='VR' in current_tags)
-        set_subtitle_links(cursor, all_ids, classification)
-
-        cracked_names = _LEGACY_UNCENSORED_CRACK_TAGS + _UNCENSORED_CRACK_TAGS
-        cursor.execute(
-            f'DELETE FROM video_tag_link WHERE video_id IN ({ph}) '
-            f'AND tag_id IN (SELECT id FROM tags WHERE name IN ({",".join("?" * len(cracked_names))}))',
-            all_ids + list(cracked_names),
-        )
-        current_tags.difference_update(cracked_names)
-
-        for tag_name, should_have in tag_desired.items():
-            if should_have and tag_name not in current_tags:
-                cursor.execute('INSERT OR IGNORE INTO tags (name) VALUES (?)', (tag_name,))
-                cursor.execute('SELECT id FROM tags WHERE name = ?', (tag_name,))
-                tag_row = cursor.fetchone()
-                if tag_row:
-                    for vid in all_ids:
-                        cursor.execute(
-                            'INSERT OR IGNORE INTO video_tag_link (video_id, tag_id) VALUES (?, ?)',
-                            (vid, tag_row['id']),
-                        )
-            elif not should_have and tag_name in current_tags:
-                cursor.execute('SELECT id FROM tags WHERE name = ?', (tag_name,))
-                tag_row = cursor.fetchone()
-                if tag_row:
-                    cursor.execute(
-                        f'DELETE FROM video_tag_link WHERE video_id IN ({ph}) AND tag_id = ?',
-                        all_ids + [tag_row['id']],
-                    )
+        _sync_replacement_tags(cursor, all_ids, classification, tag_desired)
 
         moves = []
         if new_code != resolved_code:
@@ -1869,6 +1873,99 @@ def replace_multipart_with_single_file(
     finally:
         if conn:
             conn.close()
+
+
+def replace_video_with_parts(
+    code: str,
+    files: List[Dict[str, Any]],
+    uncensored_leaked: bool,
+    uncensored_native: bool,
+    subtitle_classification: str,
+    uncensored_crack_tag: Optional[str] = None,
+    *, before_commit=None, expected_paths=None,
+) -> Dict[str, Any]:
+    """Point a video at a new set of part files, e.g. one whole file -> part1 + part2.
+
+    files: [{'part', 'path', 'file_meta'}] in part order. Existing rows are reused
+    in part order; extra rows are deleted and missing rows are cloned from the
+    first, together with its actor and tag links.
+    """
+    crack_tag = uncensored_crack_tag if uncensored_crack_tag in _UNCENSORED_CRACK_TAGS else _uncensored_crack_tag(
+        files[0]['file_meta'].get('file_birthtime') or files[0]['file_meta'].get('file_mtime')
+    )
+    classification = validate_subtitle(subtitle_classification)
+    tag_desired = {crack_tag: uncensored_leaked, '原装无码': uncensored_native}
+    conn = None
+    try:
+        conn = _get_conn()
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.cursor()
+        resolved_code = _resolve_video_code(cursor, code)
+        if not resolved_code:
+            return {'ok': False, 'error': 'not found'}
+        rows = cursor.execute(
+            'SELECT id, code, part, original_file_path FROM videos WHERE code = ? AND deleted=0', (resolved_code,),
+        ).fetchall()
+        if not rows:
+            return {'ok': False, 'error': 'not found'}
+        rows.sort(key=lambda r: (_part_number(r['part']), r['id']))
+        old_paths = [r['original_file_path'] for r in rows]
+        if expected_paths is not None and sorted(old_paths) != sorted(expected_paths):
+            raise FileExistsError('原文件已改变，请重新选择')
+        new_code = subtitle_code(rows[0]['code'], classification, uncensored=uncensored_leaked or uncensored_native)
+        check_target_code(conn, resolved_code, new_code)
+
+        ids = [r['id'] for r in rows]
+        template = ids[0]
+        columns = [c['name'] for c in cursor.execute('PRAGMA table_info(videos)') if c['name'] not in (
+            'id', 'original_file_path', 'part', 'file_size', 'file_mtime', 'file_birthtime', 'created_at', 'updated_at')]
+        # Move every old path aside first so swapped names cannot hit the UNIQUE index.
+        cursor.executemany("UPDATE videos SET original_file_path = original_file_path || '.replacing-' || id WHERE id = ?",
+                           [(vid,) for vid in ids])
+        kept = []
+        for index, item in enumerate(files):
+            if index < len(ids):
+                vid = ids[index]
+            else:
+                cursor.execute(
+                    f'INSERT INTO videos (original_file_path, {", ".join(columns)}) '
+                    f'SELECT ?, {", ".join(columns)} FROM videos WHERE id = ?', (item['path'], template))
+                vid = cursor.lastrowid
+                for table, column in (('video_actor_link', 'actor_id'), ('video_tag_link', 'tag_id')):
+                    cursor.execute(f'INSERT OR IGNORE INTO {table} (video_id, {column}) '
+                                   f'SELECT ?, {column} FROM {table} WHERE video_id = ?', (vid, template))
+            meta = item['file_meta']
+            cursor.execute(
+                'UPDATE videos SET original_file_path = ?, code = ?, part = ?, file_size = ?, file_mtime = ?, '
+                'file_birthtime = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+                (item['path'], new_code, item['part'], meta.get('file_size'), meta.get('file_mtime'),
+                 meta.get('file_birthtime'), vid),
+            )
+            kept.append(vid)
+        removed = ids[len(files):]
+        if removed:
+            ph = ','.join('?' * len(removed))
+            cursor.execute(f'DELETE FROM video_actor_link WHERE video_id IN ({ph})', removed)
+            cursor.execute(f'DELETE FROM video_tag_link WHERE video_id IN ({ph})', removed)
+            cursor.execute(f'DELETE FROM videos WHERE id IN ({ph})', removed)
+        _sync_replacement_tags(cursor, kept, classification, tag_desired)
+
+        if before_commit is not None:
+            before_commit()
+        conn.commit()
+        logger.info(f'🔄 replace_video_with_parts [{code}]: {[item["path"] for item in files]}')
+        return {'ok': True, 'new_code': new_code, 'old_paths': old_paths}
+    except sqlite3.Error as e:
+        logger.error(f'❌ replace_video_with_parts 失败 [{code}]: {e}')
+        return {'ok': False, 'error': str(e)}
+    finally:
+        if conn:
+            conn.close()
+
+
+def _part_number(part):
+    digits = re.sub(r'\D', '', part or '')
+    return int(digits) if digits else 0
 
 
 def rename_video_file(
