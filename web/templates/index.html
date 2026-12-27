@@ -4680,7 +4680,7 @@
           {key:'uncensored', label:'DB 无码'},
           {key:'actor', label:'女优'},
           {key:'title', label:'标题'},
-          {key:'release_date', label:'发布日期'},
+          {key:'release_date', label:'发布日期', filterLabel:'发布年份'},
           {key:'series', label:'系列'},
           {key:'tag', label:'标签'}
         ];
@@ -4695,6 +4695,7 @@
         const filterOptions = ref([]), filterDraft = ref([]), filterLoading = ref(false), filterError = ref('');
         let filterGeneration = 0;
         function optionLabel(key, value) {
+          if (key === 'release_date') return value + '年';
           return key === 'in_db' ? (value === 'yes' ? '在库' : '未入库') : value;
         }
         const visibleOptions = computed(() => {

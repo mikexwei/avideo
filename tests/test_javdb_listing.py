@@ -595,12 +595,12 @@ def test_release_date_and_series_use_local_db_and_support_filters(tmp_path):
         for url in ('/api/tasks/columns', '/api/tasks/javdb-listing/results'):
             rows = client.get(url).get_json()['items']
             assert [(r['release_date'], r['series']) for r in rows] == [('2026-01-02','本地系列'), ('2025-12-01','来源系列'), ('','')]
-            assert client.get(url, query_string={'filter_options':'release_date'}).get_json()['options'] == ['2025-12-01','2026-01-02']
+            assert client.get(url, query_string={'filter_options':'release_date'}).get_json()['options'] == ['2025','2026']
             assert client.get(url, query_string={'filter_options':'series'}).get_json()['options'] == ['本地系列','来源系列']
-            for filters in ({'release_date':'2026-01-02','exact_release_date':'1'}, {'series':'本地系列','exact_series':'1'}, {'release_date':'2026','series':'本地'}):
+            for filters in ({'release_date':'2026','exact_release_date':'1'}, {'series':'本地系列','exact_series':'1'}, {'release_date':'2026','series':'本地'}):
                 assert client.get(url, query_string=filters).get_json()['items'][0]['code'] == 'LOCAL-001'
             assert client.get(url, query_string={'series':'来源系列','exact_series':'1','exclude_series':'1'}).get_json()['result_total'] == 2
-            assert client.get(url, query_string={'release_date':'2025-12-01','exact_release_date':'1','series':'本地系列'}).get_json()['result_total'] == 0
+            assert client.get(url, query_string={'release_date':'2025','exact_release_date':'1','series':'本地系列'}).get_json()['result_total'] == 0
 
 
 def test_release_date_sort_is_global_stable_and_keeps_missing_dates_last(tmp_path):
@@ -627,3 +627,31 @@ def test_release_date_sort_is_global_stable_and_keeps_missing_dates_last(tmp_pat
                     assert data['items'][0]['code'] == expected[offset]
                     assert data['result_total'] == 4
                 assert client.get(url,query_string={**query,'series':'测试系列','exact_series':'1'}).get_json()['result_total'] == 3
+
+
+def test_release_year_filter_groups_dates_and_supports_multiselect_and_exclusion(tmp_path):
+    from core.javdb_listing import save_detail
+    path = tmp_path / 'year-filter.db'
+    with sqlite3.connect(path) as conn:
+        _init_full_schema(conn)
+    store = RuntimeStore(path)
+    dates = ['2026-01-02', '2026-12-31', '2025-05-01', '', '未知']
+    with store.connect(write=True) as conn:
+        store.submit(KIND, task_id='years', connection=conn)
+        save_page(conn, 'years', 1, {'items': [entry(f'TEST-{i}') for i in range(5)], 'has_next': False})
+        for i, date in enumerate(dates):
+            save_detail(conn, f'TEST-{i}', {'actors': [], 'tags': [], 'metadata': {'release_date': date}})
+    from werkzeug.datastructures import MultiDict
+    with patch('web.backend.admin_api.store', return_value=store):
+        client = app.test_client()
+        for url in ('/api/tasks/years', '/api/tasks/javdb-listing/results'):
+            assert client.get(url,query_string={'filter_options':'release_date'}).get_json()['options'] == ['2025','2026']
+            rows = client.get(url,query_string={'release_date':'2026'}).get_json()['items']
+            assert [r['release_date'] for r in rows] == dates[:2]
+            query = MultiDict([('release_date','2025'),('release_date','2026'),('exact_release_date','1')])
+            assert client.get(url,query_string=query).get_json()['result_total'] == 3
+            query.add('exclude_release_date','1')
+            assert client.get(url,query_string=query).get_json()['result_total'] == 2
+            assert client.get(url,query_string={'release_date':'202','exact_release_date':'1'}).get_json()['result_total'] == 0
+            rows = client.get(url,query_string={'release_date':'2026','sort':'release_date','order':'desc'}).get_json()['items']
+            assert [r['release_date'] for r in rows] == ['2026-12-31','2026-01-02']

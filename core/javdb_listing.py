@@ -311,6 +311,11 @@ def local_versions(conn, codes):
     return versions
 
 
+def _release_year(date):
+    year = (date or '')[:4]
+    return year if re.fullmatch(r'[0-9]{4}', year) else ''
+
+
 def results(conn, task_id, filters):
     if task_id is None:
         items = list(conn.execute("""SELECT i.* FROM javdb_listing_items i JOIN scrape_tasks t ON t.id=i.task_id
@@ -346,7 +351,7 @@ def results(conn, task_id, filters):
         if not terms[key]:
             return True
         normalized = {value.casefold() for value in values}
-        if key in exact_columns or key in ('code_prefix', 'in_db', 'subtitle', 'uncensored'):
+        if key in exact_columns or key in ('code_prefix', 'in_db', 'subtitle', 'uncensored', 'release_date'):
             found = not terms[key].isdisjoint(normalized)
         else:
             found = any(term in value for term in terms[key] for value in normalized)
@@ -388,7 +393,7 @@ def results(conn, task_id, filters):
         metadata = versions[0]['metadata'] if versions else (json.loads(item['metadata_json']) if item['metadata_json'] else {})
         release_date = metadata.get('release_date') or ''
         series = metadata.get('series') or ''
-        if not matches('release_date', [release_date]) or not matches('series', [series]):
+        if not matches('release_date', [_release_year(release_date)]) or not matches('series', [series]):
             continue
         output.append(dict(code=item['code'], url=item['url'], page=item['page'], in_db=bool(versions), title=title,
                            actors=names, tags=tags, release_date=release_date, series=series, metadata_pending=not versions and item['metadata_json'] is None,
@@ -417,6 +422,10 @@ def filter_options(conn, task_id, key):
             values.update(item['actors' if key == 'actor' else 'tags'])
         elif key == 'code_prefix':
             values.add(item['code'].split('-', 1)[0])
+        elif key == 'release_date':
+            year = _release_year(item['release_date'])
+            if year:
+                values.add(year)
         elif item[key]:
             values.add(item[key])
     return sorted(values, key=str.casefold)
