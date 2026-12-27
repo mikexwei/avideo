@@ -873,12 +873,25 @@
         <dialog ref="filterDialog" class="listing-dialog" aria-labelledby="listing-filter-heading" @close="closeFilter">
           <form @submit.prevent="saveFilter">
             <h3 id="listing-filter-heading">筛选{{ filterColumn?.filterLabel || filterColumn?.label }}</h3>
-            <input v-model="filterSearch" class="listing-option-search" type="search" aria-label="搜索筛选项" placeholder="搜索筛选项" autofocus @keydown.enter.prevent>
+            <div class="listing-option-tools">
+              <input v-model="filterSearch" class="listing-option-search" type="search" aria-label="搜索筛选项" placeholder="搜索筛选项" autofocus @keydown.enter.prevent>
+              <select v-model="filterSort" aria-label="筛选项排序">
+                <option value="desc">数量从多到少</option>
+                <option value="asc">数量从少到多</option>
+                <option value="name">{{ filterColumn?.key === 'release_date' ? '年份从新到旧' : '名称排序' }}</option>
+              </select>
+            </div>
+            <div v-if="unavailableSelections.length" class="listing-unavailable">
+              <span class="muted">以下已选条件暂无匹配</span>
+              <button v-for="value in unavailableSelections" :key="value" class="ui-button" type="button"
+                @click="filterDraft = filterDraft.filter(v => v !== value)">移除 {{ optionLabel(filterColumn.key, value) }}</button>
+            </div>
             <div class="listing-options" role="group" :aria-label="(filterColumn?.filterLabel || filterColumn?.label) + '筛选项'">
-              <label v-for="value in visibleOptions" :key="value" class="listing-checkbox">
+              <label v-for="value in visibleOptions.slice(0, optionLimit)" :key="value" class="listing-checkbox">
                 <input v-model="filterDraft" type="checkbox" :value="value"> {{ optionLabel(filterColumn.key, value) }}
-                <span class="muted">（{{ filterLoading ? '…' : (filterCounts[value] || 0) }}）</span>
+                <span class="muted">（{{ filterCounts[value] }}）</span>
               </label>
+              <button v-if="visibleOptions.length > optionLimit" type="button" class="ui-button" @click="optionLimit += 150">显示更多</button>
               <p v-if="!visibleOptions.length" class="hint" role="status">{{ filterLoading ? '正在读取筛选项…' : '没有匹配的筛选项' }}</p>
             </div>
             <p v-if="filterError" class="record-error" role="alert">{{ filterError }}</p>
@@ -4770,18 +4783,32 @@
           refresh(1);
         }
         const filterDialog = ref(null), filterColumn = ref(null), filterSearch = ref('');
-        const filterCounts = ref({});
+        const filterCounts = ref({}), filterSort = ref('desc'), optionLimit = ref(150);
+        watch([filterSearch, filterSort], () => { optionLimit.value = 150; });
         const filterOptions = ref([]), filterDraft = ref([]), filterLoading = ref(false), filterError = ref('');
         let filterGeneration = 0;
         function optionLabel(key, value) {
           if (key === 'release_date') return value + '年';
           return key === 'in_db' ? (value === 'yes' ? '在库' : '未入库') : value;
         }
+        const unavailableSelections = computed(() => filterLoading.value || filterError.value ? []
+          : filterDraft.value.filter(value => !Object.hasOwn(filterCounts.value, value)));
+        const sortedOptions = computed(() => {
+          const key = filterColumn.value?.key;
+          const collator = new Intl.Collator('zh-CN', {numeric:true});
+          const direction = filterSort.value === 'asc' ? 1 : -1;
+          return [...filterOptions.value].sort((a, b) => {
+            if (filterSort.value !== 'name' && filterCounts.value[a] !== filterCounts.value[b]) {
+              return direction * (filterCounts.value[a] - filterCounts.value[b]);
+            }
+            if (key === 'release_date') return Number(b) - Number(a);
+            return collator.compare(optionLabel(key, a), optionLabel(key, b));
+          });
+        });
         const visibleOptions = computed(() => {
-          if (!filterColumn.value) return [];
           const search = filterSearch.value.trim().toLowerCase();
-          return [...new Set([...filters.value[filterColumn.value.key], ...filterOptions.value])]
-            .filter(value => optionLabel(filterColumn.value.key, value).toLowerCase().includes(search));
+          return search ? sortedOptions.value.filter(value =>
+            optionLabel(filterColumn.value.key, value).toLowerCase().includes(search)) : sortedOptions.value;
         });
         const resultsPath = computed(() => '/api/tasks/' + (
           selected.value ? encodeURIComponent(selected.value) : 'javdb-listing/results'
@@ -4837,6 +4864,8 @@
         async function openFilter(col) {
           const token = ++filterGeneration;
           filterColumn.value = col;
+          filterSort.value = col.key === 'release_date' ? 'name' : 'desc';
+          optionLimit.value = 150;
           filterSearch.value = '';
           filterOptions.value = [];
           filterCounts.value = {};
@@ -4968,7 +4997,7 @@
         Vue.onUnmounted(() => { generation++; closeFilter(); clearInterval(timer); });
         return {items, rows, active, latest, current, detail, taskProgress, collectedTotal, pending, error, selected, page, resultTotal, historyPage, total,
           loading, busy, waitReason, filters, excluded, running, labels, columns, releaseDateOrder, sortReleaseDate, refresh, invert, select, start, control, changeHistory,
-          filterDialog, filterColumn, filterSearch, visibleOptions, filterCounts, filterDraft, filterLoading, filterError, optionLabel, openFilter, closeFilter, saveFilter,
+          filterDialog, filterColumn, filterSearch, filterSort, unavailableSelections, visibleOptions, optionLimit, filterCounts, filterDraft, filterLoading, filterError, optionLabel, openFilter, closeFilter, saveFilter,
           formatTime, triggerLabel, progressText, schedule, scheduleDraft, scheduleDialog, openSchedule, saveSchedule,
           deleteDialog, deletion, openDelete, deleteTask, dialogError};
       }

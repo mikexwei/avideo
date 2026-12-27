@@ -1,7 +1,9 @@
 """Durable JavDB list collection and local-library comparison."""
 import json
 import re
+from collections import Counter
 from datetime import datetime
+from threading import Lock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from core.browser_queue import BROWSER_TIMEZONE
@@ -172,7 +174,7 @@ def read_page(page, number):
 
 
 def save_page(conn, task_id, number, result):
-    before = conn.total_changes
+    added = 0
     history = bool(result['items'])
     for entry in result['items']:
         code = base_code(entry['code'])
@@ -184,9 +186,9 @@ def save_page(conn, task_id, number, result):
         metadata = conn.execute("""SELECT actors_json, tags_json, metadata_json FROM javdb_listing_items
             WHERE code=? AND tags_json IS NOT NULL LIMIT 1""", (code,)).fetchone()
         actors, tags, full = tuple(metadata) if metadata else (json.dumps(entry['actors'], ensure_ascii=False), None, None)
-        conn.execute("""INSERT OR IGNORE INTO javdb_listing_items(task_id,code,page,title,actors_json,url,tags_json,metadata_json)
-            VALUES (?,?,?,?,?,?,?,?)""", (task_id, code, number, entry['title'], actors, entry['url'], tags, full))
-    return conn.total_changes - before, 'history' if history else None if result['has_next'] else 'last_page'
+        added += conn.execute("""INSERT OR IGNORE INTO javdb_listing_items(task_id,code,page,title,actors_json,url,tags_json,metadata_json)
+            VALUES (?,?,?,?,?,?,?,?)""", (task_id, code, number, entry['title'], actors, entry['url'], tags, full)).rowcount
+    return added, 'history' if history else None if result['has_next'] else 'last_page'
 
 
 def read_detail(page, url):
@@ -316,7 +318,7 @@ def _release_year(date):
     return year if re.fullmatch(r'[0-9]{4}', year) else ''
 
 
-def results(conn, task_id, filters):
+def _prepare_rows(conn, task_id):
     if task_id is None:
         items = list(conn.execute("""SELECT i.* FROM javdb_listing_items i JOIN scrape_tasks t ON t.id=i.task_id
             WHERE i.rowid IN (SELECT MAX(rowid) FROM javdb_listing_items GROUP BY code)
@@ -339,10 +341,39 @@ def results(conn, task_id, filters):
             simplified = _to_simplified(name.strip())
             tag_names.setdefault(simplified, simplified)
 
+    prepared = []
+    for item in items:
+        versions = list(local.get(item['code'], {}).values())
+        if versions:
+            originals = [name for v in versions for name in v['names']]
+            names = sorted({name for v in versions for name in v['actors']})
+            tags = sorted({tag for v in versions for tag in v['tags']})
+        else:
+            originals = json.loads(item['actors_json'])
+            names = list(dict.fromkeys(translations.get(_actor_name_key(name), name) for name in originals))
+            tags = json.loads(item['tags_json'] or '[]')
+        original_tags = tags
+        tags = list(dict.fromkeys(tag_names.get(_to_simplified(tag.strip()), tag) for tag in original_tags))
+        title = next((v['title_zh'] for v in versions if v['title_zh']), None) or (
+            next((v['title_jp'] for v in versions if v['title_jp']), None) or item['title']
+        )
+        metadata = versions[0]['metadata'] if versions else (json.loads(item['metadata_json']) if item['metadata_json'] else {})
+        release_date = metadata.get('release_date') or ''
+        series = metadata.get('series') or ''
+        row = dict(code=item['code'], url=item['url'], page=item['page'], in_db=bool(versions), title=title,
+                   actors=names, tags=tags, release_date=release_date, series=series,
+                   metadata_pending=not versions and item['metadata_json'] is None, metadata=metadata or None,
+                   versions=[{k: v for k, v in version.items() if k not in ('names', 'tags', 'title_zh', 'title_jp', 'metadata')}
+                             for version in versions])
+        prepared.append((row, item['title'], originals, original_tags))
+    return prepared
+
+
+def _filter_rows(prepared, filters, ignore=None):
     terms = {}
     for key in (*FILTER_COLUMNS, 'q'):
         values = filters.getlist(key) if hasattr(filters, 'getlist') else [filters.get(key, '')]
-        terms[key] = {value.strip().casefold() for value in values if value.strip()}
+        terms[key] = set() if key == ignore else {value.strip().casefold() for value in values if value.strip()}
     terms['in_db'].intersection_update(('yes', 'no'))
     excluded = {key for key in terms if filters.get('exclude_' + key) == '1'}
     exact_columns = {key for key in FILTER_COLUMNS if filters.get('exact_' + key) == '1'}
@@ -359,47 +390,34 @@ def results(conn, task_id, filters):
 
     paired = terms['subtitle'] and terms['uncensored'] and not excluded.intersection(('subtitle', 'uncensored'))
     output = []
-    for item in items:
-        if not matches('code_prefix', [item['code'].split('-', 1)[0]]):
+    for row, original_title, originals, original_tags in prepared:
+        versions = row['versions']
+        if not matches('code_prefix', [row['code'].split('-', 1)[0]]):
             continue
-        versions = list(local.get(item['code'], {}).values())
         if not matches('in_db', ['yes' if versions else 'no']):
             continue
-        if any(not matches(key, values) for key, values in (
-            ('subtitle', [v['subtitle'] for v in versions]),
-            ('uncensored', [tag for v in versions for tag in v['uncensored']]),
-        )):
+        if terms['subtitle'] and not matches('subtitle', [v['subtitle'] for v in versions]):
+            continue
+        if terms['uncensored'] and not matches('uncensored', [tag for v in versions for tag in v['uncensored']]):
             continue
         if paired and not any(matches('subtitle', [v['subtitle']]) and matches('uncensored', v['uncensored']) for v in versions):
             continue
-        if versions:
-            originals = [name for v in versions for name in v['names']]
-            names = sorted({name for v in versions for name in v['actors']})
-            tags = sorted({tag for v in versions for tag in v['tags']})
-        else:
-            originals = json.loads(item['actors_json'])
-            names = list(dict.fromkeys(translations.get(_actor_name_key(name), name) for name in originals))
-            tags = json.loads(item['tags_json'] or '[]')
-        original_tags = tags
-        tags = list(dict.fromkeys(tag_names.get(_to_simplified(tag.strip()), tag) for tag in original_tags))
-        if not matches('actor', names + originals):
+        if terms['actor'] and not matches('actor', row['actors'] + originals):
             continue
-        title = next((v['title_zh'] for v in versions if v['title_zh']), None) or (
-            next((v['title_jp'] for v in versions if v['title_jp']), None) or item['title']
-        )
-        if not (matches('q', [item['code'], title, item['title']]) and matches('code', [item['code']])
-                and matches('title', [title, item['title']]) and matches('tag', tags + original_tags)):
+        if terms['tag'] and not matches('tag', row['tags'] + original_tags):
             continue
-        metadata = versions[0]['metadata'] if versions else (json.loads(item['metadata_json']) if item['metadata_json'] else {})
-        release_date = metadata.get('release_date') or ''
-        series = metadata.get('series') or ''
-        if not matches('release_date', [_release_year(release_date)]) or not matches('series', [series]):
+        if not (matches('q', [row['code'], row['title'], original_title]) and matches('code', [row['code']])
+                and matches('title', [row['title'], original_title]) and matches('series', [row['series']])):
             continue
-        output.append(dict(code=item['code'], url=item['url'], page=item['page'], in_db=bool(versions), title=title,
-                           actors=names, tags=tags, release_date=release_date, series=series, metadata_pending=not versions and item['metadata_json'] is None,
-                           metadata=metadata or None,
-                           versions=[{k: v for k, v in version.items() if k not in ('names', 'tags', 'title_zh', 'title_jp', 'metadata')} for version in versions]))
-    if filters.get('sort') == 'release_date':
+        if terms['release_date'] and not matches('release_date', [_release_year(row['release_date'])]):
+            continue
+        # Subtitle and uncensored selections must match the same local version.
+        if ignore == 'subtitle' and terms['uncensored'] and 'uncensored' not in excluded:
+            row = dict(row, versions=[v for v in versions if matches('uncensored', v['uncensored'])])
+        elif ignore == 'uncensored' and terms['subtitle'] and 'subtitle' not in excluded:
+            row = dict(row, versions=[v for v in versions if matches('subtitle', [v['subtitle']])])
+        output.append(row)
+    if not ignore and filters.get('sort') == 'release_date':
         dated = [item for item in output if item['release_date']]
         undated = [item for item in output if not item['release_date']]
         dated.sort(key=lambda item: item['release_date'], reverse=filters.get('order') != 'asc')
@@ -424,21 +442,38 @@ def _filter_values(item, key):
     return {item[key]} if item[key] else set()
 
 
-def filter_options(conn, task_id, key):
-    if key not in FILTER_COLUMNS:
-        raise ValueError('未知的筛选列')
-    if key == 'in_db':
-        return ['yes', 'no']
-    values = set()
-    for item in results(conn, task_id, {}):
-        values.update(_filter_values(item, key))
-    return sorted(values, key=str.casefold)
+def results(conn, task_id, filters):
+    return _filter_rows(_prepare_rows(conn, task_id), filters)
 
 
-def filter_option_counts(conn, task_id, key, filters):
-    options = filter_options(conn, task_id, key)
-    counts = dict.fromkeys(options, 0)
-    for item in results(conn, task_id, filters):
-        for value in _filter_values(item, key):
-            counts[value] = counts.get(value, 0) + 1
-    return dict(options=options, counts=counts)
+class ListingCache:
+    """Keep the latest listing scope and its recent filter counts in the web process."""
+    def __init__(self):
+        self.lock = Lock()
+        self.scope = None
+        self.counts = {}
+
+    def query(self, conn, task_id, filters):
+        key = filters.get('filter_options')
+        if key is not None and key not in FILTER_COLUMNS:
+            raise ValueError('未知的筛选列')
+        with self.lock:
+            revision = conn.execute("SELECT value_json FROM scrape_settings WHERE key='listing_revision'").fetchone()
+            path = conn.execute('PRAGMA database_list').fetchone()[2]
+            scope = (path, task_id, revision[0] if revision else None)
+            if self.scope != scope or not revision or not path:
+                self.rows = _prepare_rows(conn, task_id)
+                self.scope = scope
+                self.counts.clear()
+            if key is None:
+                return _filter_rows(self.rows, filters)
+            ignored = {key, 'exact_' + key, 'exclude_' + key, 'sort', 'order', 'offset', 'limit'}
+            signature = tuple(sorted((k, v) for k, v in filters.items(multi=True) if k not in ignored))
+            if signature not in self.counts:
+                counts = Counter()
+                for item in _filter_rows(self.rows, filters, ignore=key):
+                    counts.update(_filter_values(item, key))
+                if len(self.counts) >= 32:
+                    self.counts.clear()
+                self.counts[signature] = dict(options=sorted(counts, key=str.casefold), counts=counts)
+            return self.counts[signature]

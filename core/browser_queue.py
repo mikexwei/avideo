@@ -83,6 +83,17 @@ class RuntimeStore(QueueStore):
                     WHERE kind IN ('ltx','ltx_preview') AND status IN ('PENDING','RUNNING','WAITING');
             ''')
             migrate_series(conn)
+            # Only changes to listing inputs invalidate the web cache, not service heartbeats.
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            sources = ('javdb_listing_items', 'videos', 'actors', 'tags', 'video_tag_link', 'video_actor_link')
+            if tables.issuperset(sources):
+                conn.execute("INSERT OR IGNORE INTO scrape_settings VALUES ('listing_revision', '0')")
+                for table in sources:
+                    for event in ('INSERT', 'UPDATE', 'DELETE'):
+                        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS listing_revision_{table}_{event}
+                            AFTER {event} ON {table} BEGIN
+                            UPDATE scrape_settings SET value_json=value_json+1 WHERE key='listing_revision';
+                            END""")
 
     def start_browser_access_tracking(self):
         with self.connect(write=True) as conn:

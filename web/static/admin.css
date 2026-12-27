@@ -190,7 +190,11 @@
 .listing-dialog .actions { justify-content: flex-end; margin-top: 14px; }
 .listing-checkbox, .listing-time { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .listing-checkbox input { min-height: auto; }
-.listing-option-search { width: 100%; }
+.listing-option-tools, .listing-unavailable { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.listing-unavailable { flex-wrap: wrap; }
+.listing-option-search { min-width: 0; flex: 1; }
+.listing-option-tools select { width: auto; }
+.listing-options .muted { margin-left: auto; white-space: nowrap; }
 .listing-options { max-height: 45vh; overflow: auto; margin-top: 8px; }
 .listing-options .listing-checkbox { min-height: 36px; margin: 0; padding: 4px 6px; cursor: pointer; }
 .listing-options .listing-checkbox:hover { background: var(--subtle); }
