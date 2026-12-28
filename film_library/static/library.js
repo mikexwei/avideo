@@ -121,7 +121,7 @@ if (player) {
     player.controls = !compatible;
     bar.hidden = !compatible;
     seek.max = originalDuration || 0;
-    if (!compatible && document.fullscreenElement === frame) document.exitFullscreen();
+    if (!compatible) setFull(false);
     load(position, play);
   };
   const playing = () => switching ? wantPlay : !player.paused;
@@ -150,23 +150,72 @@ if (player) {
     showTime();
   };
   seek.addEventListener("input", seekSoon);
+  const jump = seconds => {
+    seek.value = Number(seek.value) + seconds;
+    seekSoon();
+  };
   for (const button of bar.querySelectorAll("[data-jump]")) {
-    button.addEventListener("click", () => {
-      seek.value = Number(seek.value) + Number(button.dataset.jump);
-      seekSoon();
-    });
+    button.addEventListener("click", () => jump(Number(button.dataset.jump)));
   }
-  document.getElementById("player-fullscreen").addEventListener("click", () => {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else frame.requestFullscreen().catch(() => {});
-  });
   const wake = () => {
     frame.classList.remove("idle");
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => { if (!player.paused) frame.classList.add("idle"); }, 4000);
+    idleTimer = setTimeout(() => { if (!player.paused) frame.classList.add("idle"); }, 5000);
   };
-  for (const name of ["pointermove", "pointerdown", "keydown"]) frame.addEventListener(name, wake);
-  document.addEventListener("fullscreenchange", wake);
+  // TV browsers cover a real fullscreen video with their own controls, so fill the page instead.
+  const pageOnly = /Android|BRAVIA|TV/i.test(navigator.userAgent);
+  const fullButton = document.getElementById("player-fullscreen");
+  const setFull = full => {
+    if (full === frame.classList.contains("full")) return;
+    frame.classList.toggle("full", full);
+    document.body.style.overflow = full ? "hidden" : "";
+    fullButton.textContent = full ? "退出全屏" : "全屏";
+    if (full) {
+      // Lets the remote's Back key leave fullscreen instead of the page.
+      history.pushState({ full: true }, "");
+      if (!pageOnly) frame.requestFullscreen().catch(() => {});
+      toggle.focus();
+    } else {
+      if (history.state?.full) history.back();
+      if (document.fullscreenElement) document.exitFullscreen();
+    }
+    wake();
+  };
+  fullButton.addEventListener("click", () => setFull(!frame.classList.contains("full")));
+  window.addEventListener("popstate", () => setFull(false));
+  document.addEventListener("fullscreenchange", () => {
+    if (!compatible) return;
+    if (!document.fullscreenElement) {
+      if (!pageOnly) setFull(false);
+    } else if (pageOnly) {
+      document.exitFullscreen();
+      setFull(true);
+    }
+  });
+  for (const name of ["pointermove", "pointerdown", "focusin"]) frame.addEventListener(name, wake);
+  document.addEventListener("keydown", event => {
+    if (!frame.classList.contains("full")) return;
+    const hidden = frame.classList.contains("idle");
+    const focused = document.activeElement;
+    const buttons = Array.from(bar.querySelectorAll("button:not(:disabled)"));
+    const side = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    wake();
+    if (event.key === "Escape") setFull(false);
+    else if (side && (hidden || focused === seek)) {
+      seek.focus();
+      jump(side * 30);
+    } else if (side) {
+      const next = buttons.indexOf(focused) + side;
+      buttons[Math.max(0, Math.min(buttons.length - 1, next))].focus();
+    } else if (event.key === "ArrowUp") seek.focus();
+    else if (event.key === "ArrowDown") {
+      if (!buttons.includes(focused)) toggle.focus();
+    } else if (event.key === "Enter" && (hidden || !buttons.includes(focused))) {
+      toggle.focus();
+      togglePlay();
+    } else return;
+    event.preventDefault();
+  });
   const direct = document.getElementById("player-direct");
   const copy = document.querySelector("[data-copy]");
   const directAt = seconds => {
@@ -318,7 +367,21 @@ if (player) {
     track.track.mode = "showing";
     activeTrack = track;
   };
-  select.addEventListener("change", showSubtitle);
+  const subtitleButton = document.getElementById("player-subtitle");
+  const labelSubtitle = () => {
+    subtitleButton.disabled = select.options.length < 2;
+    subtitleButton.textContent = subtitleButton.disabled ? "无可用字幕"
+      : "字幕：" + (select.value ? select.selectedOptions[0].textContent : "关");
+  };
+  select.addEventListener("change", () => {
+    showSubtitle();
+    labelSubtitle();
+  });
+  subtitleButton.addEventListener("click", () => {
+    select.selectedIndex = (select.selectedIndex + 1) % select.options.length;
+    select.dispatchEvent(new Event("change"));
+  });
+  labelSubtitle();
 
   fetch(player.dataset.embedded).then(async response => {
     if (!response.ok) throw new Error();
@@ -328,6 +391,9 @@ if (player) {
       embedded.add(track.url);
       select.add(new Option(track.label, track.url));
     }
+    labelSubtitle();
+    if (payload.images) showStatus("此片源有 " + payload.images + " 条图像字幕，网页无法显示，可以用 IINA 播放。");
+    else if (select.options.length < 2) showStatus("此片源没有字幕。");
   }).catch(() => showStatus("无法读取内嵌字幕，可以尝试用 IINA 播放。"));
 
   const restore = () => {

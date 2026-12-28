@@ -23,12 +23,15 @@
              {% if request.args.get('resume') == '1' %}data-resume{% endif %}{% endif %}
              aria-label="{{ work.name }} {{ extra_title or episode_label(work, key) }}"></video>
       <div id="player-bar" hidden>
-        <button type="button" id="player-toggle">播放</button>
-        <button type="button" data-jump="-30">−30 秒</button>
         <input type="range" id="player-seek" min="0" step="10" value="0" aria-label="播放进度">
         <span id="player-time"></span>
-        <button type="button" data-jump="30">+30 秒</button>
-        <button type="button" id="player-fullscreen">全屏</button>
+        <div id="player-buttons">
+          <button type="button" id="player-toggle">播放</button>
+          <button type="button" data-jump="-30">−30 秒</button>
+          <button type="button" data-jump="30">+30 秒</button>
+          <button type="button" id="player-subtitle">字幕</button>
+          <button type="button" id="player-fullscreen">全屏</button>
+        </div>
       </div>
       </div>
       <p class="notice" id="play-error" role="status" hidden>浏览器无法播放此片源，可以用 IINA 或复制播放链接。</p>

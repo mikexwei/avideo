@@ -35,6 +35,7 @@ CATALOGUE_LOCK = Lock()
 ENTRY_LOCK = Lock()
 ENTRY_FAILURES = {'count': 0, 'until': 0.0}
 TEXT_CODECS = {'subrip', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
+IMAGE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 SUBTITLE_WINDOW = 120
 LANGUAGES = {'chi': '中文', 'zho': '中文', 'cmn': '中文', 'eng': '英语', 'jpn': '日语'}
 
@@ -794,14 +795,16 @@ def embedded_tracks(kind, name):
     except (OSError, subprocess.SubprocessError):
         return jsonify(error='无法读取内嵌字幕，可尝试用 IINA 播放。'), 422
     tracks = []
+    images = 0
     for stream_info in json.loads(result.stdout).get('streams', []):
         if stream_info.get('codec_name') not in TEXT_CODECS:
+            images += stream_info.get('codec_name') in IMAGE_CODECS
             continue
         tags = stream_info.get('tags', {})
         language = tags.get('language', 'und').lower()
         tracks.append({'label': tags.get('title') or LANGUAGES.get(language, f'内嵌字幕 {stream_info["index"]}'),
                        'url': url_for('embedded_track', kind=kind, name=name, index=stream_info['index'])})
-    return jsonify(tracks=tracks, window=SUBTITLE_WINDOW)
+    return jsonify(tracks=tracks, images=images, window=SUBTITLE_WINDOW)
 
 
 @app.get('/embedded-track/<kind>/<int:index>/<path:name>')
